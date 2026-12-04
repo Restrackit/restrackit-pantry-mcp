@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
-from pantry_mcp.restrackit_client import RestrackitClient
+from pantry_mcp.pantry.client import RestrackitClient
 
 
 class PurchaseItem(TypedDict):

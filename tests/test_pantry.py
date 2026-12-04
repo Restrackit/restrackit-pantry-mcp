@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pantry_mcp.pantry import (
+from pantry_mcp.pantry.service import (
     add_purchase,
     delete_category,
     delete_product,

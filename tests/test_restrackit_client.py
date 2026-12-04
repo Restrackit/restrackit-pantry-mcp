@@ -5,7 +5,7 @@ import pytest
 import respx
 
 from pantry_mcp.config import Settings
-from pantry_mcp.restrackit_client import (
+from pantry_mcp.pantry.client import (
     RestrackitApiError,
     RestrackitClient,
     is_already_exists,

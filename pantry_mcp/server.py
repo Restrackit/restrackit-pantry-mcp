@@ -20,17 +20,17 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from pantry_mcp import pantry
-from pantry_mcp.auth import TokenExchanger
+from pantry_mcp.auth.exchange import TokenExchanger
+from pantry_mcp.auth.jwks import JWTValidationError, validate_user_token
 from pantry_mcp.config import get_settings
-from pantry_mcp.jwks import JWTValidationError, validate_user_token
 from pantry_mcp.nutrition import service as nutrition
 from pantry_mcp.nutrition.openfoodfacts import (
     OpenFoodFactsError,
     search_open_food_facts,
 )
 from pantry_mcp.nutrition.store import NutritionStore
-from pantry_mcp.restrackit_client import RestrackitClient
+from pantry_mcp.pantry import service as pantry
+from pantry_mcp.pantry.client import RestrackitClient
 
 _SERVER_INSTRUCTIONS = """\
 Personal pantry and nutrition server, multi-user.

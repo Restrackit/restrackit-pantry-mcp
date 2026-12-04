@@ -7,9 +7,9 @@ import pytest
 import respx
 from jose.utils import base64url_encode
 
-import pantry_mcp.jwks as jwks_module
+import pantry_mcp.auth.jwks as jwks_module
+from pantry_mcp.auth.jwks import JWTValidationError, validate_user_token
 from pantry_mcp.config import Settings
-from pantry_mcp.jwks import JWTValidationError, validate_user_token
 
 
 @pytest.fixture(autouse=True)

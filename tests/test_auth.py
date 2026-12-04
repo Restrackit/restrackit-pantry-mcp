@@ -1,7 +1,7 @@
 import httpx
 import respx
 
-from pantry_mcp.auth import TokenExchanger
+from pantry_mcp.auth.exchange import TokenExchanger
 from pantry_mcp.config import Settings
 
 
@@ -105,7 +105,7 @@ async def test_exchange_does_not_share_cache_across_different_user_tokens():
 async def test_exchange_cache_does_not_grow_unbounded():
     """The cache is keyed by raw user tokens with no natural expiry (M1);
     it must not grow past its cap even when every request uses a new token."""
-    from pantry_mcp.auth import _CACHE_MAX_ENTRIES
+    from pantry_mcp.auth.exchange import _CACHE_MAX_ENTRIES
 
     respx.post(
         "https://kc.example.com/realms/restrackit/protocol/openid-connect/token"
