@@ -212,6 +212,18 @@ def test_mcp_handshake_lists_all_tools():
         "delete_product",
         "delete_category",
         "move_item",
+        "set_product_nutrition",
+        "get_product_nutrition",
+        "search_open_food_facts",
+        "log_meal",
+        "delete_meal",
+        "get_daily_summary",
+        "get_week_summary",
+        "get_remaining_today",
+        "log_weight",
+        "get_weight_history",
+        "set_goals",
+        "get_goals",
     }
 
 
