@@ -18,9 +18,12 @@ date and storage location — `dispensa` (pantry), `frigo` (fridge), or
 `congelatore` (freezer); other values are accepted but get a generic
 fallback shelf life instead of a tuned one — from general knowledge, then
 calls this server to persist it.
-`restrackit-pantry-mcp` is a thin, fully stateless translation layer — it
-holds no database of its own and defers every fact about inventory to
-restrackit-core.
+`restrackit-pantry-mcp` is a thin translation layer for the pantry — it
+keeps no pantry database of its own and defers every fact about inventory
+to restrackit-core. It also ships an optional nutrition module: when
+enabled, it keeps personal nutrition data (saved foods, meals, weight,
+goals) in a DynamoDB table keyed by the user's `sub`, and never touches
+restrackit-core or the token exchange for it.
 
 ```text
 Claude (Desktop/mobile)
@@ -49,6 +52,89 @@ restrackit-core REST API
 There's no dedicated "shopping list" tool — ask Claude what you're low on
 and it reasons over `get_pantry_status` in the conversation.
 
+### Nutrition tools
+
+These are always registered, but only work when the nutrition module is
+configured (`NUTRITION_TABLE_NAME`, set by the CDK stack).
+
+| Tool | Purpose |
+|---|---|
+| `set_product_nutrition` | Save or overwrite a food's per-100 g nutrition facts — only after the user confirms the values (e.g. ones found via `search_open_food_facts`) |
+| `get_product_nutrition` | Return the saved per-100 g facts of a food by name |
+| `search_open_food_facts` | Look up a food by text query or barcode on Open Food Facts; results may be incomplete or wrong, so confirm with the user before saving |
+| `log_meal` | Log a meal, either from a saved product (`product_name` + `grams`) or as free text with totals; pass a stable `request_id` so retries do not log it twice |
+| `delete_meal` | Permanently delete a logged meal by `meal_id` — ask the user to confirm first |
+| `get_daily_summary` | Meals and macro totals for one day (default today, Europe/Rome) |
+| `get_week_summary` | Seven-day totals, averages over logged days, difference from goals and weight change |
+| `get_remaining_today` | Today's goals minus what was eaten (may be negative) |
+| `log_weight` | Record the body weight in kg for a day |
+| `get_weight_history` | Recorded weights of the last N days (default 30) |
+| `set_goals` | Set the daily kcal and/or protein goal; an omitted goal keeps its previous value |
+| `get_goals` | Return the current daily goals |
+
+## Nutrition module
+
+The nutrition module is optional and personal, not tenant inventory: it
+never calls restrackit-core and never uses the token exchange. It stores,
+per user, the foods saved with their per-100 g values, the logged meals,
+one weight per day and the daily goals, in a single DynamoDB table.
+
+Isolation comes from the user's `sub` claim in the already-validated token:
+all items live under `pk = USER#<sub>` and every DynamoDB access goes
+through `NutritionStore(table, owner_sub)`, which builds the keys in one
+place. No nutrition tool accepts a user, `sub` or store as an argument, so
+two users of the same deployment never see each other's data; a token
+without a `sub` makes nutrition tools fail closed. Dates are always
+interpreted in `Europe/Rome` (`YYYY-MM-DD`, default today, no future dates,
+at most 365 days back). `log_meal` is idempotent with `request_id`: the meal
+id is derived from it, so retrying the same call returns the already stored
+meal instead of creating a second one.
+
+Open Food Facts lookups send only the search text or barcode, plus a fixed
+`User-Agent: restrackit-pantry-mcp/<version>`; no user identity, store,
+token or health value is sent. On the logging side, health values (weights,
+meals, nutrition facts) are never written to logs, and validation errors
+name the field and the limit but never echo the received value.
+
+### Deleting a user's nutrition data
+
+Deleting a user's data means deleting every item in their partition. The
+table has no secondary indexes, so one `Query` on `pk` collects exactly
+that user's keys. With the AWS CLI (requires `jq`):
+
+```bash
+SUB='<the user's sub claim>'
+TABLE=$(aws lambda get-function-configuration \
+  --function-name <pantry-mcp-function> \
+  --query 'Environment.Variables.NUTRITION_TABLE_NAME' --output text)
+
+# 1. All keys of this user only: pk = USER#<sub>
+aws dynamodb query \
+  --table-name "$TABLE" \
+  --key-condition-expression 'pk = :pk' \
+  --expression-attribute-values "{\":pk\":{\"S\":\"USER#$SUB\"}}" \
+  --projection-expression 'pk, sk' \
+  --output json > items.json
+
+# 2. BatchWriteItem accepts at most 25 deletes per call
+jq -c '.Items[] | {DeleteRequest: {Key: {pk: .pk, sk: .sk}}}' items.json \
+  | split -l 25 - key_batch_
+
+# 3. Send each batch
+for f in key_batch_*; do
+  jq -s --arg table "$TABLE" \
+    '{RequestItems: {($table): .}}' "$f" > "request_$f.json"
+done
+for f in request_key_batch_*.json; do
+  aws dynamodb batch-write-item --request-items "file://$f"
+done
+```
+
+Because point-in-time recovery is enabled, the deleted items remain
+recoverable from the table's continuous backups for up to 35 days after
+deletion; the procedure removes them from the live table immediately, not
+from those backups.
+
 ## Multi-tenancy
 
 A single deployment of this server can serve any number of independent
@@ -70,9 +156,13 @@ Isolation is enforced per request, from the user's own access token:
   `TokenExchanger`) and forwards it with `X-Target-Store: <store_id>` on every
   restrackit-core call.
 
-There is no DynamoDB table, no per-tenant Secrets Manager credential, and no
-`add_tenant.py`-style provisioning script — the only shared secret is the
-token-exchange client's own credential (see "Deployment" below).
+There is no DynamoDB table for pantry data, no per-tenant Secrets Manager
+credential, and no `add_tenant.py`-style provisioning script — the only
+shared secret is the token-exchange client's own credential (see
+"Deployment" below). The optional nutrition module's single DynamoDB table
+is not per-tenant infrastructure either: its rows are partitioned by the
+user's `sub` claim and are invisible to every other user (see "Nutrition
+module").
 
 ## One-time setup (per tenant)
 
@@ -120,6 +210,15 @@ cdk deploy \
 Take the `ApiUrl` output for tenants' connector URLs, and pass it back in as
 `McpPublicBaseUrl` (it is only known after the first deploy — redeploy once
 with it set).
+
+The stack also creates the nutrition table (`pk`/`sk`, on-demand capacity,
+no indexes) and passes its name to the Lambda as `NUTRITION_TABLE_NAME`, so
+there is no extra deployment step. The table uses `RemovalPolicy.RETAIN` — a
+`cdk destroy` leaves it in place — and point-in-time recovery with the AWS
+default 35-day window: deleting a meal (or a user's whole partition) removes
+it from the live table immediately, but its previous versions stay
+recoverable from point-in-time backups until they age out, up to 35 days
+later.
 
 Before the first deploy, create the token-exchange client secret manually,
 once:
