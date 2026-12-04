@@ -3,7 +3,7 @@
 Nessun tool accetta identità o credenziali: l'account si sceglie dal `sub` del
 token già validato, in una mappa dentro un unico secret gestito a mano
 (`{"<sub>": {"email", "password"}}`). Nessun fallback: chi non è nella mappa non
-ha accesso. Le scritture non esistono in questo modulo di proposito.
+ha accesso. Le scritture toccano solo le ricette personali del *proprio* account.
 """
 
 import json
@@ -16,6 +16,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pantry_mcp import context
 from pantry_mcp.config import get_settings
 from pantry_mcp.cookidoo import service
+from pantry_mcp.cookidoo.guided import from_raw
+from pantry_mcp.cookidoo.schemas import CustomRecipe
 from pantry_mcp.mcp_server import mcp
 
 _CACHE_TTL = (
@@ -165,6 +167,9 @@ async def cookidoo_get_recipe(recipe_id: str) -> str:
     return "\n".join(lines)
 
 
+_WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+
+
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
 async def cookidoo_list_custom_recipes() -> str:
     """List the custom recipes saved on the user's own Cookidoo account."""
@@ -181,4 +186,82 @@ async def cookidoo_list_custom_recipes() -> str:
     return "\n".join(
         f"- {r.name} ({r.serving_size} servings, {_minutes(r.total_time)})\n  ID: {r.id} | {r.url}"
         for r in recipes
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def cookidoo_get_custom_recipe(recipe_id: str) -> str:
+    """Get one of the user's custom recipes as JSON, ready to edit and pass to
+    cookidoo_update_recipe. Steps with Thermomix settings or ingredient links come
+    back as structured steps.
+
+    Args:
+        recipe_id: The custom recipe ID returned by cookidoo_list_custom_recipes
+    """
+    try:
+        async with _client() as api:
+            r, instructions = await service.get_custom_recipe(api, recipe_id)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Custom recipe lookup", e) from None
+
+    recipe = {
+        "name": r.name,
+        "ingredients": r.ingredients,
+        "steps": [
+            s if isinstance(s, str) else s.model_dump()
+            for s in map(from_raw, instructions)
+        ],
+        "servings": r.serving_size,
+        "prep_time": max(1, round(r.active_time / 60)),
+        "total_time": max(1, round(r.total_time / 60)),
+        "hints": r.hints or None,
+    }
+    return f"URL: {r.url}\n\n{json.dumps(recipe, indent=2, ensure_ascii=False)}"
+
+
+@mcp.tool(annotations=_WRITE)
+async def cookidoo_create_recipe(recipe: CustomRecipe) -> str:
+    """Create a brand new custom recipe on the user's own Cookidoo account.
+
+    Show the full recipe to the user and call this only after their explicit approval.
+    """
+    settings = get_settings()
+    try:
+        async with _client() as api:
+            created = await service.create_custom_recipe(
+                api, recipe, settings.cookidoo_language, settings.cookidoo_device
+            )
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Upload", e) from None
+    return (
+        f"Recipe '{created.name}' created.\nRecipe ID: {created.id}\nURL: {created.url}"
+    )
+
+
+@mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+async def cookidoo_update_recipe(recipe_id: str, recipe: CustomRecipe) -> str:
+    """Replace the whole content of an existing custom recipe on the user's own account.
+
+    Start from cookidoo_get_custom_recipe, edit it, show the result to the user and call
+    this only after their explicit approval.
+
+    Args:
+        recipe_id: The custom recipe ID returned by cookidoo_list_custom_recipes
+        recipe: The full recipe, same format as cookidoo_create_recipe
+    """
+    try:
+        async with _client() as api:
+            updated = await service.update_custom_recipe(
+                api, recipe_id, recipe, get_settings().cookidoo_language
+            )
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Update", e) from None
+    return (
+        f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}"
     )

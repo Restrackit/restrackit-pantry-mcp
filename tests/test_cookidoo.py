@@ -8,6 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pantry_mcp import context
 from pantry_mcp.config import get_settings
 from pantry_mcp.cookidoo import service, tools
+from pantry_mcp.cookidoo.schemas import CustomRecipe, Step
 from tests.test_server import _settings_env  # noqa: F401
 
 
@@ -157,10 +158,88 @@ async def test_missing_sub_fails_closed(configured):
         await tools.cookidoo_list_custom_recipes()
 
 
-def test_no_write_tools_registered():
+async def test_create_converts_steps_and_uses_user_device(configured, monkeypatch):
+    sent = {}
+
+    class Api:
+        async def create_custom_recipe(self, rec):
+            sent["rec"] = rec
+            return SimpleNamespace(name=rec.name, id="X1", url="https://c/X1")
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    recipe = CustomRecipe(
+        name="Zuppa",
+        ingredients=["1 cipolla"],
+        steps=[
+            "Pulire",
+            Step(
+                text="Cuocere {settings}.",
+                settings=[{"time": 180, "temperature": "100", "speed": "1"}],
+            ),
+        ],
+        servings=2,
+        prep_time=10,
+        total_time=30,
+    )
+    out = await tools.cookidoo_create_recipe(recipe)
+    assert "created" in out and "ID: X1" in out
+    rec = sent["rec"]
+    assert rec.active_time == 600 and rec.total_time == 1800
+    assert [t.value for t in rec.tools] == ["TM6"]
+    assert rec.instructions[0] == "Pulire"
+    assert (
+        "{settings}" not in rec.instructions[1].text
+    )  # sostituito dalle impostazioni scritte
+
+
+async def test_update_targets_given_id_and_is_per_user(configured, monkeypatch):
+    seen = {}
+
+    class Api:
+        async def update_custom_recipe(self, rid, rec):
+            seen["id"] = rid
+            return SimpleNamespace(name=rec.name, id=rid, url="u")
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    recipe = CustomRecipe(name="Z", ingredients=["a"], steps=["b"])
+    assert "updated" in await tools.cookidoo_update_recipe("ID9", recipe)
+    assert seen["id"] == "ID9"
+    context.current_user_sub.set("sub-b")  # non collegato: nessuna scrittura
+    with pytest.raises(ToolError, match="No Cookidoo account"):
+        await tools.cookidoo_update_recipe("ID9", recipe)
+
+
+async def test_get_custom_recipe_roundtrips_to_editable_json(configured, monkeypatch):
+    r = SimpleNamespace(
+        name="Z",
+        ingredients=["1 uovo"],
+        serving_size=2,
+        active_time=300,
+        total_time=900,
+        hints=None,
+        url="https://c/z",
+    )
+
+    async def fake_get(api, rid):
+        return r, ["Sbattere"]
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(object()))
+    monkeypatch.setattr(service, "get_custom_recipe", fake_get)
+    out = await tools.cookidoo_get_custom_recipe("Z1")
+    data = json.loads(out.split("\n\n", 1)[1])
+    CustomRecipe.model_validate(
+        data
+    )  # il JSON restituito e' accettato da create/update
+    assert data["steps"] == ["Sbattere"] and data["prep_time"] == 5
+
+
+def test_tool_set_is_exactly_the_expected_one():
     names = {t for t in dir(tools) if t.startswith("cookidoo_")}
     assert names == {
         "cookidoo_search_recipes",
         "cookidoo_get_recipe",
         "cookidoo_list_custom_recipes",
+        "cookidoo_get_custom_recipe",
+        "cookidoo_create_recipe",
+        "cookidoo_update_recipe",
     }

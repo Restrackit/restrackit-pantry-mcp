@@ -17,7 +17,9 @@ meals, weight and daily goals. The two domains are separate: nutrition tools
 never touch the pantry or restrackit-core.
 
 Cookidoo tools (cookidoo_*) search and read Thermomix recipes with the
-user's own linked Cookidoo account (read-only); they never touch the pantry.
+user's own linked Cookidoo account and can create or edit that user's custom
+recipes; they never touch the pantry. Always show a recipe to the user and get
+explicit approval before cookidoo_create_recipe or cookidoo_update_recipe.
 
 Typical workflows:
 - Groceries: add_purchase per item, reusing existing product names.

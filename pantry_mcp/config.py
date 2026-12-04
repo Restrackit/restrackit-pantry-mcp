@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     cookidoo_secret_name: str | None = None
     cookidoo_country: str = "it"
     cookidoo_language: str = "it-IT"
+    cookidoo_device: str = "TM6"  # modello impostato sulle ricette create (TM5, TM6, TM7)
     mcp_public_base_url: str
     """Public URL this server is reached at (e.g. https://pantry-mcp.example.com).
 
