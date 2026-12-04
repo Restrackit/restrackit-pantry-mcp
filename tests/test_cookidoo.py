@@ -1,0 +1,166 @@
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from pantry_mcp import context
+from pantry_mcp.config import get_settings
+from pantry_mcp.cookidoo import service, tools
+from tests.test_server import _settings_env  # noqa: F401
+
+
+@pytest.fixture
+def configured(monkeypatch, _settings_env):  # noqa: F811
+    monkeypatch.setenv("COOKIDOO_SECRET_NAME", "pantry-mcp/cookidoo")
+    get_settings.cache_clear()
+    accounts = {
+        "sub-a": {"email": "a@example.com", "password": "pw"},
+    }
+    monkeypatch.setattr(tools, "_accounts", lambda name: accounts)
+    token = context.current_user_sub.set("sub-a")
+    yield accounts
+    context.current_user_sub.reset(token)
+    get_settings.cache_clear()
+
+
+def _fake_client(api, seen=None):
+    @asynccontextmanager
+    async def cm(email, password, country, language):
+        if seen is not None:
+            seen.append((email, country, language))
+        yield api
+
+    return cm
+
+
+async def test_not_configured_fails_closed(monkeypatch, _settings_env):  # noqa: F811
+    monkeypatch.delenv("COOKIDOO_SECRET_NAME", raising=False)
+    get_settings.cache_clear()
+    with pytest.raises(ToolError, match="not configured"):
+        await tools.cookidoo_list_custom_recipes()
+
+
+async def test_search_requires_query_or_ingredients(configured):
+    with pytest.raises(ToolError, match="query"):
+        await tools.cookidoo_search_recipes()
+
+
+async def test_search_formats_results_and_clamps_limit(configured, monkeypatch):
+    seen, args = [], {}
+    hit = SimpleNamespace(name="Risotto", id="r1", url="https://c/r1")
+
+    async def fake_search(api, query, ingredients, max_total_time, max_results):
+        args.update(ingredients=ingredients, max_results=max_results)
+        return SimpleNamespace(recipes=[hit])
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(object(), seen))
+    monkeypatch.setattr(service, "search_recipes", fake_search)
+    out = await tools.cookidoo_search_recipes(
+        ingredients="riso, funghi", max_results=999
+    )
+    assert "1. Risotto" in out and "ID: r1" in out
+    assert args == {"ingredients": ["riso", "funghi"], "max_results": 30}
+    assert seen == [("a@example.com", "it", "it-IT")]
+
+
+async def test_errors_do_not_leak_details(configured, monkeypatch):
+    class Boom:
+        async def list_custom_recipes(self):
+            raise RuntimeError("login failed for a@example.com pw")
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Boom()))
+    with pytest.raises(ToolError) as exc:
+        await tools.cookidoo_list_custom_recipes()
+    assert "a@example.com" not in str(exc.value) and "pw" not in str(exc.value)
+    assert "RuntimeError" in str(exc.value)
+
+
+async def test_get_recipe_formats_steps_without_markup(configured, monkeypatch):
+    recipe = SimpleNamespace(
+        name="Zuppa",
+        id="r2",
+        serving_size=4,
+        active_time=600,
+        total_time=1800,
+        difficulty="easy",
+        utensils=["TM6"],
+        notes=["<b>Nota</b>"],
+        url="https://c/r2",
+        ingredients=[
+            SimpleNamespace(description="1", name="cipolla", preparation="a pezzi")
+        ],
+        step_groups=[
+            SimpleNamespace(
+                title="",
+                recipe_steps=[SimpleNamespace(formatted_text="Tritare <b>3 sec</b>")],
+            )
+        ],
+    )
+
+    class Api:
+        async def get_recipe_details(self, rid):
+            assert rid == "r2"
+            return recipe
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    out = await tools.cookidoo_get_recipe("r2")
+    assert (
+        "1. Tritare 3 sec" in out
+        and "- 1 cipolla, a pezzi" in out
+        and "Nota" in out
+        and "<b>" not in out
+    )
+
+
+def test_accounts_parsed_and_cached_with_ttl(monkeypatch):
+    calls = []
+
+    class Sm:
+        def get_secret_value(self, SecretId):
+            calls.append(SecretId)
+            return {"SecretString": json.dumps({"s": {"email": "e", "password": "p"}})}
+
+    now = [1000.0]
+    monkeypatch.setattr(tools.boto3, "client", lambda name: Sm())
+    monkeypatch.setattr(tools.time, "time", lambda: now[0])
+    monkeypatch.setattr(tools, "_accounts_cache", None)
+    assert tools._accounts("x")["s"]["email"] == "e"
+    now[0] += 60
+    tools._accounts("x")
+    assert len(calls) == 1
+    now[0] += 400
+    tools._accounts("x")
+    assert len(calls) == 2
+
+
+async def test_user_gets_own_account_and_no_fallback(configured, monkeypatch):
+    seen = []
+
+    class Api:
+        async def list_custom_recipes(self):
+            return []
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api(), seen))
+    await tools.cookidoo_list_custom_recipes()
+    assert [e for e, _, _ in seen] == ["a@example.com"]
+    context.current_user_sub.set("sub-b")  # non nella mappa: nessun fallback
+    with pytest.raises(ToolError, match="No Cookidoo account"):
+        await tools.cookidoo_list_custom_recipes()
+    assert len(seen) == 1
+
+
+async def test_missing_sub_fails_closed(configured):
+    context.current_user_sub.set("")
+    with pytest.raises(ToolError, match="identity"):
+        await tools.cookidoo_list_custom_recipes()
+
+
+def test_no_write_tools_registered():
+    names = {t for t in dir(tools) if t.startswith("cookidoo_")}
+    assert names == {
+        "cookidoo_search_recipes",
+        "cookidoo_get_recipe",
+        "cookidoo_list_custom_recipes",
+    }

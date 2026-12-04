@@ -22,6 +22,8 @@ from constructs import Construct
 #     --name pantry-mcp/token-exchange-client \
 #     --secret-string '<the same secret configured on the Keycloak client>'
 TOKEN_EXCHANGE_SECRET_NAME = "pantry-mcp/token-exchange-client"
+# Secret JSON {"<sub>": {"email", "password"}} degli account Cookidoo, creato e aggiornato a mano (solo letto).
+COOKIDOO_SECRET_NAME = "pantry-mcp/cookidoo"
 
 
 class PantryMcpStack(Stack):
@@ -82,6 +84,7 @@ class PantryMcpStack(Stack):
                 "RESTRACKIT_BASE_URL": restrackit_base_url.value_as_string,
                 "MCP_PUBLIC_BASE_URL": mcp_public_base_url.value_as_string,
                 "NUTRITION_TABLE_NAME": nutrition_table.table_name,
+                "COOKIDOO_SECRET_NAME": COOKIDOO_SECRET_NAME,
             },
         )
 
@@ -91,7 +94,8 @@ class PantryMcpStack(Stack):
             iam.PolicyStatement(
                 actions=["secretsmanager:GetSecretValue"],
                 resources=[
-                    f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{TOKEN_EXCHANGE_SECRET_NAME}-*"
+                    f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{name}-*"
+                    for name in (TOKEN_EXCHANGE_SECRET_NAME, COOKIDOO_SECRET_NAME)
                 ],
             )
         )

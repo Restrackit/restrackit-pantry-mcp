@@ -9,6 +9,9 @@ from starlette.responses import JSONResponse
 from pantry_mcp import context
 from pantry_mcp.auth.jwks import JWTValidationError, validate_user_token
 from pantry_mcp.config import get_settings
+from pantry_mcp.cookidoo import (
+    tools as _cookidoo_tools,  # noqa: F401  (registra i tool)
+)
 from pantry_mcp.mcp_server import mcp
 from pantry_mcp.nutrition import (
     tools as _nutrition_tools,  # noqa: F401  (registra i tool)

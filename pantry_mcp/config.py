@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     restrackit_backend_client_id: str
     restrackit_base_url: str
     nutrition_table_name: str | None = None
+    # Nome del secret con la mappa {"<sub>": {"email", "password"}}; se manca il modulo è spento.
+    cookidoo_secret_name: str | None = None
+    cookidoo_country: str = "it"
+    cookidoo_language: str = "it-IT"
     mcp_public_base_url: str
     """Public URL this server is reached at (e.g. https://pantry-mcp.example.com).
 

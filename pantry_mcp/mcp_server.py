@@ -16,6 +16,9 @@ per-user health data in DynamoDB: foods saved with per-100 g values, logged
 meals, weight and daily goals. The two domains are separate: nutrition tools
 never touch the pantry or restrackit-core.
 
+Cookidoo tools (cookidoo_*) search and read Thermomix recipes with the
+user's own linked Cookidoo account (read-only); they never touch the pantry.
+
 Typical workflows:
 - Groceries: add_purchase per item, reusing existing product names.
 - Pantry questions: get_pantry_status shows quantities, locations and expiry;
@@ -24,6 +27,8 @@ Typical workflows:
 - Logging food: search_open_food_facts first, show the candidates to the user,
   then set_product_nutrition with the confirmed values, then log_meal with
   grams. Always reuse the same request_id when retrying the same meal.
+- Cooking: cookidoo_search_recipes with ingredients from get_pantry_status,
+  then cookidoo_get_recipe for the chosen ID.
 - Free-text meals: log_meal with description and totals.
 
 Rules: dates are YYYY-MM-DD in Europe/Rome, omit for today; never invent
