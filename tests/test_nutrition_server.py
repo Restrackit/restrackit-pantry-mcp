@@ -226,7 +226,7 @@ def test_sub_is_not_leaked_to_a_later_request_without_sub(table):
             {"name": "get_goals", "arguments": {}}, 2,
         )
         assert not first.get("isError")
-        # stessa app, token valido ma senza sub: il sub di A e' stato resettato
+        # stessa app, token valido ma senza sub: il tool deve fallire, nessun sub nel contesto
         second = _rpc(
             client, token_no_sub, "tools/call",
             {"name": "get_goals", "arguments": {}}, 3,

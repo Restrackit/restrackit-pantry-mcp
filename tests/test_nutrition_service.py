@@ -176,8 +176,10 @@ async def test_unicode_digits_rejected(st):
         st, "cena", description="p", kcal=1, protein_g=1, carbs_g=1, fat_g=1, today=T
     )
     day, h = m["meal_id"].split("_")
+    # Cifre Unicode nell'hash: con [\da-f] il regex le accetterebbe e il delete
+    # arriverebbe allo store; con [0-9a-f] il meal_id e' invalido prima.
     with pytest.raises(ValueError, match="meal_id"):
-        await s.delete_meal(st, day.replace("2026", "٢٠٢٦", 1) + "_" + h)
+        await s.delete_meal(st, day + "_" + "٢" + h[1:])
 
 
 async def test_daily_totals(st):
