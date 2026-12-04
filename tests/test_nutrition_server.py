@@ -11,8 +11,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
-from pantry_mcp import server
+from pantry_mcp import context, server
 from pantry_mcp.config import get_settings
+from pantry_mcp.nutrition import tools as nutrition_tools
 from tests.test_jwks import _sign_token
 from tests.test_server import (  # noqa: F401
     _keypair_and_jwks,
@@ -41,7 +42,7 @@ def table(monkeypatch, _settings_env):  # noqa: F811
     monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
     monkeypatch.setenv("NUTRITION_TABLE_NAME", "nutrition")
     get_settings.cache_clear()
-    server._get_nutrition_table.cache_clear()
+    nutrition_tools._get_nutrition_table.cache_clear()
     with mock_aws():
         boto3.resource("dynamodb").create_table(
             TableName="nutrition",
@@ -57,7 +58,7 @@ def table(monkeypatch, _settings_env):  # noqa: F811
         )
         yield
     get_settings.cache_clear()
-    server._get_nutrition_table.cache_clear()
+    nutrition_tools._get_nutrition_table.cache_clear()
 
 
 def _headers(token):
@@ -266,7 +267,7 @@ async def test_invalid_sub_claim_leaves_context_var_unset(
     seen = {}
 
     async def call_next(request):
-        seen["sub"] = server._current_user_sub.get(None)
+        seen["sub"] = context.current_user_sub.get(None)
         return JSONResponse({"ok": True})
 
     middleware = server._BearerAuthMiddleware(app=None)
@@ -289,7 +290,7 @@ def test_table_unset_means_not_configured_and_no_boto3(table, monkeypatch):
     monkeypatch.delenv("NUTRITION_TABLE_NAME")
     get_settings.cache_clear()
     calls = []
-    monkeypatch.setattr(server.boto3, "resource", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(nutrition_tools.boto3, "resource", lambda *a, **k: calls.append(1))
     pk, kid = _keys()
     with _Session(_tok(pk, kid, "a")) as s:
         err, text = s.call("get_goals")

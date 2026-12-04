@@ -149,10 +149,10 @@ wrong store, but it can never authenticate as a different tenant's account.
 Isolation is enforced per request, from the user's own access token:
 - pantry-mcp validates the token Claude sends (issued by Keycloak to
   `pantry-mcp-connector` for that specific user) and reads the `store_id`
-  claim from it (`pantry_mcp/jwks.py`, `_extract_store_id` in
+  claim from it (`pantry_mcp/auth/jwks.py`, `_extract_store_id` in
   `pantry_mcp/server.py`);
 - it then exchanges that token server-side, via RFC 8693 Standard Token
-  Exchange, for one scoped to `restrackit-backend` (`pantry_mcp/auth.py`,
+  Exchange, for one scoped to `restrackit-backend` (`pantry_mcp/auth/exchange.py`,
   `TokenExchanger`) and forwards it with `X-Target-Store: <store_id>` on every
   restrackit-core call.
 
