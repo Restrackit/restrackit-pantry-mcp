@@ -227,6 +227,42 @@ def test_mcp_handshake_lists_all_tools():
     }
 
 
+def test_mcp_handshake_advertises_server_instructions():
+    private_key, kid, jwks = _keypair_and_jwks()
+    with respx.mock:
+        respx.get(
+            "https://kc.example.com/realms/restrackit/protocol/openid-connect/certs"
+        ).mock(return_value=httpx.Response(200, json=jwks))
+        token = _user_token(private_key, kid)
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+
+        with TestClient(server.create_app()) as client:
+            init_response = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test-client", "version": "0.1"},
+                    },
+                },
+                headers=headers,
+            )
+
+    assert init_response.status_code == 200
+    instructions = init_response.json()["result"].get("instructions") or ""
+    assert "nutrition" in instructions
+    assert "Europe/Rome" in instructions
+    assert "confirmation" in instructions
+
+
 @respx.mock
 def test_different_tokens_route_to_different_stores():
     private_key, kid, jwks = _keypair_and_jwks()

@@ -32,7 +32,32 @@ from pantry_mcp.nutrition.openfoodfacts import (
 from pantry_mcp.nutrition.store import NutritionStore
 from pantry_mcp.restrackit_client import RestrackitClient
 
-mcp = MCPServer("restrackit-pantry-mcp")
+_SERVER_INSTRUCTIONS = """\
+Personal pantry and nutrition server, multi-user.
+
+Pantry tools read and update the household inventory stored in restrackit-core
+(products, purchases, consumption, moves, deletes). Nutrition tools keep
+per-user health data in DynamoDB: foods saved with per-100 g values, logged
+meals, weight and daily goals. The two domains are separate: nutrition tools
+never touch the pantry or restrackit-core.
+
+Typical workflows:
+- Groceries: add_purchase per item, reusing existing product names.
+- Pantry questions: get_pantry_status shows quantities, locations and expiry;
+  check what is about to expire before planning meals.
+- Consumption: record_consumption draws from open batches, oldest first.
+- Logging food: search_open_food_facts first, show the candidates to the user,
+  then set_product_nutrition with the confirmed values, then log_meal with
+  grams. Always reuse the same request_id when retrying the same meal.
+- Free-text meals: log_meal with description and totals.
+
+Rules: dates are YYYY-MM-DD in Europe/Rome, omit for today; never invent
+nutrition values; delete_meal and other destructive deletions only after
+explicit user confirmation; never ask for or pass user/sub/store parameters —
+identity always comes from the logged-in user's token.
+"""
+
+mcp = MCPServer("restrackit-pantry-mcp", instructions=_SERVER_INSTRUCTIONS)
 
 # boto3/botocore a DEBUG loggano parametri e risposte complete di ogni chiamata
 # DynamoDB (peso, pasti, macro): li teniamo ad almeno WARNING anche se qualcuno
