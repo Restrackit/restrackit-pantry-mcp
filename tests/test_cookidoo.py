@@ -291,6 +291,61 @@ async def test_plan_routes_custom_vs_catalogue_and_validates(configured, monkeyp
         await tools.cookidoo_plan_recipes("2026-12-09", ["r1"])
 
 
+async def test_unlinked_error_shows_caller_sub(configured):
+    context.current_user_sub.set("sub-xyz")
+    with pytest.raises(ToolError, match=r"\(id: sub-xyz\)"):
+        await tools.cookidoo_list_custom_recipes()
+
+
+async def test_log_line_has_outcome_and_hash_but_no_secrets(
+    configured, monkeypatch, caplog
+):
+    class Api:
+        async def list_custom_recipes(self):
+            raise RuntimeError("boom a@example.com pw")
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    with (
+        caplog.at_level("INFO", logger="pantry_mcp.cookidoo.tools"),
+        pytest.raises(ToolError),
+    ):
+        await tools.cookidoo_list_custom_recipes()
+    text = caplog.text
+    assert "tool=cookidoo_list_custom_recipes" in text and "outcome=ToolError" in text
+    assert (
+        "sub-a" not in text
+        and "a@example.com" not in text
+        and "pw" not in text.replace("pwd", "")
+    )
+
+
+async def test_session_has_total_timeout(monkeypatch):
+    seen = {}
+
+    class FakeSession:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class FakeCookidoo:
+        def __init__(self, session, cfg):
+            pass
+
+        async def login(self):
+            pass
+
+    monkeypatch.setattr(service, "ClientSession", FakeSession)
+    monkeypatch.setattr(service, "Cookidoo", FakeCookidoo)
+    async with service.cookidoo_client("e", "p", "it", "it-IT"):
+        pass
+    assert seen["timeout"].total == service.HTTP_TIMEOUT_S == 12
+
+
 def test_tool_set_is_exactly_the_expected_one():
     names = {t for t in dir(tools) if t.startswith("cookidoo_")}
     assert names == {

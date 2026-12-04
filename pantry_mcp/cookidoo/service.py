@@ -9,7 +9,7 @@ solo per la durata del singolo tool.
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 from cookidoo_api import (
     Cookidoo,
     CookidooConfig,
@@ -29,6 +29,10 @@ from cookidoo_api.helpers import (
 from pantry_mcp.cookidoo.guided import to_instruction
 from pantry_mcp.cookidoo.schemas import CustomRecipe
 
+# Tetto complessivo (login incluso) per una chiamata: la Lambda ha 15 s e, se
+# Cookidoo non risponde, un errore nostro è meglio del timeout muto della Lambda.
+HTTP_TIMEOUT_S = 12
+
 
 @asynccontextmanager
 async def cookidoo_client(
@@ -40,7 +44,7 @@ async def cookidoo_client(
         raise ValueError(
             f"No Cookidoo site for country '{country}' and language '{language}'"
         )
-    async with ClientSession() as session:
+    async with ClientSession(timeout=ClientTimeout(total=HTTP_TIMEOUT_S)) as session:
         client = Cookidoo(
             session=session,
             cfg=CookidooConfig(

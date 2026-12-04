@@ -6,10 +6,13 @@ token già validato, in una mappa dentro un unico secret gestito a mano
 ha accesso. Le scritture toccano solo le ricette personali del *proprio* account.
 """
 
+import hashlib
 import json
+import logging
 import re
 import time
 from datetime import date, datetime
+from functools import wraps
 from zoneinfo import ZoneInfo
 
 import boto3
@@ -21,6 +24,10 @@ from pantry_mcp.cookidoo import service
 from pantry_mcp.cookidoo.guided import from_raw
 from pantry_mcp.cookidoo.schemas import CustomRecipe
 from pantry_mcp.mcp_server import mcp
+
+logger = logging.getLogger(__name__)
+# Sotto il root logger di Lambda (WARNING) gli INFO non uscirebbero: servono per i tempi.
+logger.setLevel(logging.INFO)
 
 _CACHE_TTL = (
     300  # s: un amico aggiunto al secret è attivo entro 5 minuti, senza cold start
@@ -51,13 +58,42 @@ def _client():
     accounts = _accounts(settings.cookidoo_secret_name)
     account = accounts.get(sub)
     if account is None:
-        raise ToolError("No Cookidoo account is linked to this user")
+        # Il sub è l'identità di chi chiama: mostrarglielo gli permette di passartelo.
+        raise ToolError(f"No Cookidoo account is linked to this user (id: {sub})")
     return service.cookidoo_client(
         account["email"],
         account["password"],
         settings.cookidoo_country,
         settings.cookidoo_language,
     )
+
+
+def _logged(fn):
+    """Una riga di log per tool: nome, utente (hash), esito, durata. Mai email/password."""
+
+    @wraps(fn)
+    async def wrapper(*args, **kwargs):
+        start, outcome = time.time(), "ok"
+        try:
+            return await fn(*args, **kwargs)
+        except ToolError as e:
+            outcome = f"ToolError: {str(e)[:100]}"
+            raise
+        except BaseException as e:
+            outcome = type(e).__name__
+            raise
+        finally:
+            sub = context.current_user_sub.get(None) or ""
+            who = hashlib.sha256(sub.encode()).hexdigest()[:8] if sub else "-"
+            logger.info(
+                "cookidoo tool=%s user=%s outcome=%s ms=%d",
+                fn.__name__,
+                who,
+                outcome,
+                (time.time() - start) * 1000,
+            )
+
+    return wrapper
 
 
 def _fail(action: str, error: Exception) -> ToolError:
@@ -89,6 +125,7 @@ def _strip_markup(text: str) -> str:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+@_logged
 async def cookidoo_search_recipes(
     query: str = "",
     ingredients: str = "",
@@ -128,6 +165,7 @@ async def cookidoo_search_recipes(
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+@_logged
 async def cookidoo_get_recipe(recipe_id: str) -> str:
     """Get a Cookidoo catalogue recipe: ingredients, steps, times.
 
@@ -183,6 +221,7 @@ _WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+@_logged
 async def cookidoo_list_custom_recipes() -> str:
     """List the custom recipes saved on the user's own Cookidoo account."""
     try:
@@ -202,6 +241,7 @@ async def cookidoo_list_custom_recipes() -> str:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+@_logged
 async def cookidoo_get_custom_recipe(recipe_id: str) -> str:
     """Get one of the user's custom recipes as JSON, ready to edit and pass to
     cookidoo_update_recipe. Steps with Thermomix settings or ingredient links come
@@ -234,6 +274,7 @@ async def cookidoo_get_custom_recipe(recipe_id: str) -> str:
 
 
 @mcp.tool(annotations=_WRITE)
+@_logged
 async def cookidoo_create_recipe(recipe: CustomRecipe) -> str:
     """Create a brand new custom recipe on the user's own Cookidoo account.
 
@@ -255,6 +296,7 @@ async def cookidoo_create_recipe(recipe: CustomRecipe) -> str:
 
 
 @mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+@_logged
 async def cookidoo_update_recipe(recipe_id: str, recipe: CustomRecipe) -> str:
     """Replace the whole content of an existing custom recipe on the user's own account.
 
@@ -280,6 +322,7 @@ async def cookidoo_update_recipe(recipe_id: str, recipe: CustomRecipe) -> str:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+@_logged
 async def cookidoo_get_week_plan(day: str = "") -> str:
     """Show the Cookidoo weekly planner: the recipes planned for each day of a week.
 
@@ -311,6 +354,7 @@ async def cookidoo_get_week_plan(day: str = "") -> str:
 
 
 @mcp.tool(annotations=_WRITE)
+@_logged
 async def cookidoo_plan_recipes(
     day: str, recipe_ids: list[str], custom: bool = False
 ) -> str:
@@ -347,6 +391,7 @@ async def cookidoo_plan_recipes(
 
 
 @mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+@_logged
 async def cookidoo_unplan_recipe(day: str, recipe_id: str, custom: bool = False) -> str:
     """Remove one recipe from a day of the user's Cookidoo weekly planner.
 
