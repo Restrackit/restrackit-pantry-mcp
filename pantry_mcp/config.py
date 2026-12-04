@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     keycloak_exchange_client_secret_name: str | None = None
     restrackit_backend_client_id: str
     restrackit_base_url: str
+    nutrition_table_name: str | None = None
     mcp_public_base_url: str
     """Public URL this server is reached at (e.g. https://pantry-mcp.example.com).
 
