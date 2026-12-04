@@ -1,6 +1,7 @@
-from aws_cdk import CfnOutput, CfnParameter, Duration, Stack
+from aws_cdk import CfnOutput, CfnParameter, Duration, RemovalPolicy, Stack
 from aws_cdk import aws_apigatewayv2 as apigwv2
 from aws_cdk import aws_apigatewayv2_integrations as apigwv2_integrations
+from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as _lambda
 from aws_cdk.aws_lambda_python_alpha import BundlingOptions, PythonFunction
@@ -35,6 +36,20 @@ class PantryMcpStack(Stack):
         restrackit_base_url = CfnParameter(self, "RestrackitBaseUrl", type="String")
         mcp_public_base_url = CfnParameter(self, "McpPublicBaseUrl", type="String")
 
+        # Dati nutrizionali per utente (partizione USER#<sub>, vedi NutritionStore).
+        # RETAIN: sono dati di salute, non vanno persi con un `cdk destroy`.
+        nutrition_table = dynamodb.Table(
+            self,
+            "NutritionTable",
+            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+            removal_policy=RemovalPolicy.RETAIN,
+        )
+
         fn = PythonFunction(
             self,
             "PantryMcpFunction",
@@ -66,6 +81,7 @@ class PantryMcpStack(Stack):
                 "RESTRACKIT_BACKEND_CLIENT_ID": restrackit_backend_client_id.value_as_string,
                 "RESTRACKIT_BASE_URL": restrackit_base_url.value_as_string,
                 "MCP_PUBLIC_BASE_URL": mcp_public_base_url.value_as_string,
+                "NUTRITION_TABLE_NAME": nutrition_table.table_name,
             },
         )
 
@@ -77,6 +93,20 @@ class PantryMcpStack(Stack):
                 resources=[
                     f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{TOKEN_EXCHANGE_SECRET_NAME}-*"
                 ],
+            )
+        )
+
+        # Minimo indispensabile, solo sulla tabella (niente /index/*, Scan,
+        # UpdateItem, Batch*): NON usare table.grant_*, troppo largo.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:DeleteItem",
+                    "dynamodb:Query",
+                ],
+                resources=[nutrition_table.table_arn],
             )
         )
 
