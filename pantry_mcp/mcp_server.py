@@ -18,8 +18,9 @@ never touch the pantry or restrackit-core.
 
 Cookidoo tools (cookidoo_*) search and read Thermomix recipes with the
 user's own linked Cookidoo account and can create or edit that user's custom
-recipes; they never touch the pantry. Always show a recipe to the user and get
-explicit approval before cookidoo_create_recipe or cookidoo_update_recipe.
+recipes and its weekly planner; they never touch the pantry. Always show a recipe to the user and get
+explicit approval before cookidoo_create_recipe, cookidoo_update_recipe or
+cookidoo_plan_recipes.
 
 Typical workflows:
 - Groceries: add_purchase per item, reusing existing product names.

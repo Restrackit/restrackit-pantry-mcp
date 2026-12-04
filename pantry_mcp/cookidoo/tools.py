@@ -9,6 +9,8 @@ ha accesso. Le scritture toccano solo le ricette personali del *proprio* account
 import json
 import re
 import time
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import boto3
 from mcp.server.mcpserver.exceptions import ToolError
@@ -66,6 +68,16 @@ def _fail(action: str, error: Exception) -> ToolError:
 def _split_list(text: str) -> list[str]:
     parts = text.split("\n") if "\n" in text else text.split(",")
     return [part.strip() for part in parts if part.strip()]
+
+
+def _day(value: str) -> date:
+    """Data ISO YYYY-MM-DD; vuota = oggi in Europe/Rome."""
+    if not value:
+        return datetime.now(ZoneInfo("Europe/Rome")).date()
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ToolError("Dates must be YYYY-MM-DD") from None
 
 
 def _minutes(seconds: int | None) -> str:
@@ -265,3 +277,97 @@ async def cookidoo_update_recipe(recipe_id: str, recipe: CustomRecipe) -> str:
     return (
         f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}"
     )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def cookidoo_get_week_plan(day: str = "") -> str:
+    """Show the Cookidoo weekly planner: the recipes planned for each day of a week.
+
+    Args:
+        day: Any date (YYYY-MM-DD) inside the week to show; empty means this week
+    """
+    when = _day(day)
+    try:
+        async with _client() as api:
+            days = await api.get_recipes_in_calendar_week(
+                when, resolve_custom_recipes=True
+            )
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Week plan", e) from None
+
+    if not days:
+        return "Nothing planned this week."
+    lines = []
+    for d in days:
+        lines.append(f"{d.id} {d.title}".strip())
+        lines += [
+            f"  - {r.name} (ID: {r.id}, {_minutes(r.total_time)}"
+            f"{', custom' if r.is_custom else ''})"
+            for r in d.recipes
+        ] or ["  -"]
+    return "\n".join(lines)
+
+
+@mcp.tool(annotations=_WRITE)
+async def cookidoo_plan_recipes(
+    day: str, recipe_ids: list[str], custom: bool = False
+) -> str:
+    """Add recipes to the user's Cookidoo weekly planner on a given day.
+
+    Confirm the plan with the user first. Use custom=True for IDs of the user's own
+    recipes (from cookidoo_list_custom_recipes), False for catalogue recipes.
+
+    Args:
+        day: Date to plan (YYYY-MM-DD)
+        recipe_ids: Recipe IDs to add (1-10)
+        custom: True if the IDs are custom recipes
+    """
+    if not day:
+        raise ToolError("day is required (YYYY-MM-DD)")
+    if not 1 <= len(recipe_ids) <= 10:
+        raise ToolError("Provide between 1 and 10 recipe IDs")
+    when = _day(day)
+    try:
+        async with _client() as api:
+            add = (
+                api.add_custom_recipes_to_calendar
+                if custom
+                else api.add_recipes_to_calendar
+            )
+            result = await add(when, recipe_ids)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Planning", e) from None
+    return f"Planned on {when.isoformat()}: " + (
+        ", ".join(r.name for r in result.recipes) or ", ".join(recipe_ids)
+    )
+
+
+@mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+async def cookidoo_unplan_recipe(day: str, recipe_id: str, custom: bool = False) -> str:
+    """Remove one recipe from a day of the user's Cookidoo weekly planner.
+
+    Args:
+        day: Date the recipe is planned on (YYYY-MM-DD)
+        recipe_id: Recipe ID to remove
+        custom: True if it is one of the user's own recipes
+    """
+    if not day:
+        raise ToolError("day is required (YYYY-MM-DD)")
+    when = _day(day)
+    try:
+        async with _client() as api:
+            remove = (
+                api.remove_custom_recipe_from_calendar
+                if custom
+                else api.remove_recipe_from_calendar
+            )
+            await remove(when, recipe_id)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 (cookidoo-api solleva tipi vari: rete, auth, parsing)
+        raise _fail("Unplanning", e) from None
+    return f"Removed {recipe_id} from {when.isoformat()}."

@@ -1,5 +1,6 @@
 import json
 from contextlib import asynccontextmanager
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -233,6 +234,63 @@ async def test_get_custom_recipe_roundtrips_to_editable_json(configured, monkeyp
     assert data["steps"] == ["Sbattere"] and data["prep_time"] == 5
 
 
+async def test_week_plan_lists_catalogue_and_custom(configured, monkeypatch):
+    got = {}
+    day = SimpleNamespace(
+        id="2026-12-07",
+        title="lunedi",
+        recipes=[
+            SimpleNamespace(name="Risotto", id="r1", total_time=1800, is_custom=False),
+            SimpleNamespace(name="Mia", id="C1", total_time=600, is_custom=True),
+        ],
+    )
+
+    class Api:
+        async def get_recipes_in_calendar_week(self, when, resolve_custom_recipes):
+            got.update(when=when, resolve=resolve_custom_recipes)
+            return [day, SimpleNamespace(id="2026-12-08", title="martedi", recipes=[])]
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    out = await tools.cookidoo_get_week_plan("2026-12-07")
+    assert got == {"when": date(2026, 12, 7), "resolve": True}
+    assert (
+        "- Risotto (ID: r1, 30 min)" in out and "- Mia (ID: C1, 10 min, custom)" in out
+    )
+    assert "2026-12-08 martedi\n  -" in out
+
+
+async def test_plan_routes_custom_vs_catalogue_and_validates(configured, monkeypatch):
+    calls = []
+
+    class Api:
+        async def add_recipes_to_calendar(self, when, ids):
+            calls.append(("cat", when, ids))
+            return SimpleNamespace(recipes=[SimpleNamespace(name="Risotto")])
+
+        async def add_custom_recipes_to_calendar(self, when, ids):
+            calls.append(("custom", when, ids))
+            return SimpleNamespace(recipes=[])
+
+        async def remove_custom_recipe_from_calendar(self, when, rid):
+            calls.append(("rm-custom", when, rid))
+
+    monkeypatch.setattr(service, "cookidoo_client", _fake_client(Api()))
+    assert "Risotto" in await tools.cookidoo_plan_recipes("2026-12-09", ["r1"])
+    assert "C1" in await tools.cookidoo_plan_recipes("2026-12-09", ["C1"], custom=True)
+    await tools.cookidoo_unplan_recipe("2026-12-09", "C1", custom=True)
+    assert [c[0] for c in calls] == ["cat", "custom", "rm-custom"]
+    assert calls[0][1] == date(2026, 12, 9)
+    with pytest.raises(ToolError, match="YYYY-MM-DD"):
+        await tools.cookidoo_plan_recipes("domani", ["r1"])
+    with pytest.raises(ToolError, match="between 1 and 10"):
+        await tools.cookidoo_plan_recipes("2026-12-09", [])
+    with pytest.raises(ToolError, match="day is required"):
+        await tools.cookidoo_unplan_recipe("", "r1")
+    context.current_user_sub.set("sub-b")  # non collegato: nessuna scrittura
+    with pytest.raises(ToolError, match="No Cookidoo account"):
+        await tools.cookidoo_plan_recipes("2026-12-09", ["r1"])
+
+
 def test_tool_set_is_exactly_the_expected_one():
     names = {t for t in dir(tools) if t.startswith("cookidoo_")}
     assert names == {
@@ -242,4 +300,7 @@ def test_tool_set_is_exactly_the_expected_one():
         "cookidoo_get_custom_recipe",
         "cookidoo_create_recipe",
         "cookidoo_update_recipe",
+        "cookidoo_get_week_plan",
+        "cookidoo_plan_recipes",
+        "cookidoo_unplan_recipe",
     }
