@@ -5,7 +5,7 @@ import pytest
 import respx
 
 from pantry_mcp.config import Settings
-from pantry_mcp.restrackit_client import (
+from pantry_mcp.pantry.client import (
     RestrackitApiError,
     RestrackitClient,
     is_already_exists,
@@ -111,32 +111,41 @@ async def test_ensure_category_creates_if_missing():
     assert create_route.calls.last.request.content == b'{"name":"Pulizia"}'
 
 
+_LIST_URL = "https://api.example.com/v1/products/list"
+_BULK_URL = "https://api.example.com/v1/products/bulk-load"
+
+
+def _product(name: str, category: str, public_id: str) -> dict:
+    return {"public_id": public_id, "name": name, "category": category}
+
+
 @respx.mock
-async def test_ensure_product_bulk_loads_then_resolves_public_id():
-    bulk_route = respx.post("https://api.example.com/v1/products/bulk-load").mock(
+async def test_ensure_product_reuses_existing_product_in_other_category():
+    bulk_route = respx.post(_BULK_URL).mock(return_value=httpx.Response(201, json={}))
+    respx.get(_LIST_URL).mock(
         return_value=httpx.Response(
-            201, json={"status": "ok", "messaggio": "ok", "riepilogo": {"nuovi_inseriti": 1, "gia_presenti": 0}}
+            200, json={"items": [_product("piadina", "pane", "11111111-1111-1111-1111-111111111111")]}
         )
     )
-    respx.get("https://api.example.com/v1/products/list", params={"category": "pasta"}).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "items": [
-                    {
-                        "public_id": "22222222-2222-2222-2222-222222222222",
-                        "name": "Pasta di semola",
-                        "category": "pasta",
-                        "allergen_mask": 0,
-                        "allergens": [],
-                        "gluten_free": False,
-                        "created_at": "2026-01-01T00:00:00Z",
-                        "updated_at": "2026-01-01T00:00:00Z",
-                        "version": 1,
-                    }
-                ]
-            },
-        )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    public_id = await client.ensure_product("Piadina", "piadine")
+
+    assert public_id == "11111111-1111-1111-1111-111111111111"
+    assert not bulk_route.called
+
+
+@respx.mock
+async def test_ensure_product_bulk_loads_missing_product_then_resolves_public_id():
+    bulk_route = respx.post(_BULK_URL).mock(return_value=httpx.Response(201, json={}))
+    respx.get(_LIST_URL).mock(
+        side_effect=[
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(
+                200,
+                json={"items": [_product("pasta di semola", "pasta", "22222222-2222-2222-2222-222222222222")]},
+            ),
+        ]
     )
     client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
 
@@ -148,18 +157,78 @@ async def test_ensure_product_bulk_loads_then_resolves_public_id():
 
 @respx.mock
 async def test_ensure_product_raises_if_not_found_after_load():
-    respx.post("https://api.example.com/v1/products/bulk-load").mock(
-        return_value=httpx.Response(
-            201, json={"status": "ok", "messaggio": "ok", "riepilogo": {"nuovi_inseriti": 1, "gia_presenti": 0}}
-        )
-    )
-    respx.get("https://api.example.com/v1/products/list", params={"category": "pasta"}).mock(
-        return_value=httpx.Response(200, json={"items": []})
-    )
+    respx.post(_BULK_URL).mock(return_value=httpx.Response(201, json={}))
+    respx.get(_LIST_URL).mock(return_value=httpx.Response(200, json={"items": []}))
     client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
 
     with pytest.raises(LookupError):
         await client.ensure_product("Pasta di semola", "pasta")
+
+
+@respx.mock
+async def test_list_products_includes_preparations_and_filters_by_category():
+    route = respx.get(_LIST_URL).mock(return_value=httpx.Response(200, json={"items": []}))
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    await client.list_products("pasta")
+
+    assert route.calls.last.request.url.params["include_preparations"] == "true"
+    assert route.calls.last.request.url.params["category"] == "pasta"
+
+
+@respx.mock
+async def test_delete_product_sends_current_version():
+    respx.get(_LIST_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"items": [{"public_id": "p-1", "name": "gocciole", "category": "biscotti", "version": 3}]},
+        )
+    )
+    route = respx.delete("https://api.example.com/v1/products/p-1").mock(
+        return_value=httpx.Response(200, json={"status": "success"})
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    await client.delete_product("Gocciole")
+
+    assert route.calls.last.request.url.params["version"] == "3"
+
+
+@respx.mock
+async def test_delete_product_raises_if_missing():
+    respx.get(_LIST_URL).mock(return_value=httpx.Response(200, json={"items": []}))
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    with pytest.raises(LookupError):
+        await client.delete_product("gocciole")
+
+
+@respx.mock
+async def test_delete_category_sends_current_version():
+    respx.get("https://api.example.com/v1/categories").mock(
+        return_value=httpx.Response(
+            200, json=[{"public_id": "c-1", "name": "Biscotti", "version": 2}]
+        )
+    )
+    route = respx.delete("https://api.example.com/v1/categories/c-1").mock(
+        return_value=httpx.Response(200, json={"status": "success"})
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    await client.delete_category("biscotti")
+
+    assert route.calls.last.request.url.params["version"] == "2"
+
+
+@respx.mock
+async def test_delete_category_raises_if_missing():
+    respx.get("https://api.example.com/v1/categories").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    with pytest.raises(LookupError):
+        await client.delete_category("biscotti")
 
 
 @respx.mock
@@ -308,3 +377,54 @@ async def test_complete_batch_sends_reason_and_version():
     body = json.loads(route.calls.last.request.content)
     assert body == {"reason": "other", "version": 3}
     assert result["is_empty"] is True
+
+
+@respx.mock
+async def test_list_storage_methods_returns_items():
+    respx.get("https://api.example.com/v1/storage-methods").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {"public_id": "sm-1", "name": "dispensa"},
+                {"public_id": "sm-2", "name": "frigo"},
+            ],
+        )
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    result = await client.list_storage_methods()
+
+    assert len(result) == 2
+    assert result[0]["name"] == "dispensa"
+
+
+@respx.mock
+async def test_move_batch_storage_sends_version_and_storage_method():
+    route = respx.post("https://api.example.com/v1/inventory/batch/b1/move-storage").mock(
+        return_value=httpx.Response(200, json={"status": "success", "public_id": "b1"})
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    result = await client.move_batch_storage("b1", version=2, storage_method_public_id="sm-2")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"version": 2, "storage_method_public_id": "sm-2"}
+    assert result["status"] == "success"
+
+
+@respx.mock
+async def test_find_product_finds_case_insensitive():
+    respx.get(_LIST_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"items": [{"public_id": "p-1", "name": "pasta", "category": "alimentari"}]},
+        )
+    )
+    client = RestrackitClient(_settings(), _FakeTokenProvider(), store_id=42)
+
+    found = await client.find_product("PASTA")
+    assert found is not None
+    assert found["public_id"] == "p-1"
+
+    missing = await client.find_product("riso")
+    assert missing is None

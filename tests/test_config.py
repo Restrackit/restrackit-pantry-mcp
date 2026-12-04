@@ -99,3 +99,16 @@ def test_settings_resolves_secret_from_secrets_manager_by_name(monkeypatch):
     )
     assert settings.keycloak_exchange_client_secret == "secret-from-sm"
     get_settings.cache_clear()
+
+
+def test_settings_nutrition_table_name_optional(monkeypatch):
+    _set_base_env(monkeypatch)
+    monkeypatch.setenv("KEYCLOAK_EXCHANGE_CLIENT_SECRET", "s3cr3t")
+    monkeypatch.delenv("NUTRITION_TABLE_NAME", raising=False)
+    get_settings.cache_clear()
+    assert get_settings().nutrition_table_name is None
+
+    monkeypatch.setenv("NUTRITION_TABLE_NAME", "nutrition")
+    get_settings.cache_clear()
+    assert get_settings().nutrition_table_name == "nutrition"
+    get_settings.cache_clear()

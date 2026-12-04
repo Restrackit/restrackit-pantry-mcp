@@ -1,101 +1,19 @@
-"""MCP server exposing the pantry tools over streamable HTTP, bearer-protected.
+"""App ASGI: middleware bearer, endpoint pubblici e registrazione dei tool dei domini."""
 
-Uses ``mcp`` 2.x, where the v1 ``FastMCP`` class was renamed ``MCPServer``
-(module ``mcp.server.mcpserver``); the ``.tool()`` decorator and
-``.streamable_http_app()`` method keep the same signature as v1, so only the
-import needs adapting.
-"""
-
-from contextvars import ContextVar
-from typing import Any
-
-from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from pantry_mcp import pantry
-from pantry_mcp.auth import TokenExchanger
+from pantry_mcp import context
+from pantry_mcp.auth.jwks import JWTValidationError, validate_user_token
 from pantry_mcp.config import get_settings
-from pantry_mcp.jwks import JWTValidationError, validate_user_token
-from pantry_mcp.restrackit_client import RestrackitClient
-
-mcp = MCPServer("restrackit-pantry-mcp")
-
-_current_user_token: ContextVar[str] = ContextVar("current_user_token")
-_current_store_id: ContextVar[int] = ContextVar("current_store_id")
-
-# Un solo TokenExchanger per processo: è stateless verso Keycloak (nessuna
-# credenziale di tenant), la sua cache interna è già chiavata per user_token
-# (Task 4), quindi condividerlo tra richieste è sicuro e riusa la cache.
-# Costruito lazy (non al momento dell'import) perché Settings richiede env var
-# che nei test vengono impostate da una fixture per-test, dopo che il modulo
-# è già stato importato una volta dal collector di pytest.
-_exchanger: TokenExchanger | None = None
-
-
-def _get_exchanger() -> TokenExchanger:
-    """Return the process-wide TokenExchanger, creating it on first use."""
-    global _exchanger
-    if _exchanger is None:
-        _exchanger = TokenExchanger(get_settings())
-    return _exchanger
-
-
-class _TokenExchangeSource:
-    """Adatta TokenExchanger.exchange al protocollo `_TokenSource` di RestrackitClient."""
-
-    def __init__(self, exchanger: TokenExchanger, user_token: str) -> None:
-        """Store the shared exchanger and the current request's user token."""
-        self._exchanger = exchanger
-        self._user_token = user_token
-
-    async def get_token(self) -> str:
-        """Return a restrackit-backend-scoped token for the current user token."""
-        return await self._exchanger.exchange(self._user_token)
-
-
-async def _get_client() -> RestrackitClient:
-    """Build a RestrackitClient scoped to the current request's store and user token."""
-    settings = get_settings()
-    store_id = _current_store_id.get()
-    user_token = _current_user_token.get()
-    token_source = _TokenExchangeSource(_get_exchanger(), user_token)
-    return RestrackitClient(settings, token_source, store_id=store_id)
-
-
-@mcp.tool()
-async def add_purchase(items: list[pantry.PurchaseItem]) -> dict[str, int]:
-    """Record a purchase: creates products/categories/storage methods as needed, one batch per unit.
-
-    Each item's ``storage_method`` should be one of ``"dispensa"`` (pantry),
-    ``"frigo"`` (fridge), or ``"congelatore"`` (freezer) — these are the only
-    values with a tuned default shelf life. Other values are accepted but fall
-    back to a generic long shelf life, which is wrong for anything that
-    actually needs refrigeration. ``expiry_date`` must be in ``YYYY-MM-DD``
-    format.
-    """
-    return await pantry.add_purchase(await _get_client(), items)
-
-
-@mcp.tool()
-async def get_pantry_status(product_name: str | None = None) -> dict[str, int]:
-    """Return the available quantity per product (all products, or one if specified)."""
-    return await pantry.get_pantry_status(await _get_client(), product_name)
-
-
-@mcp.tool()
-async def record_consumption(product_name: str, quantity: int) -> dict[str, Any]:
-    """Close `quantity` open units of a product (oldest first)."""
-    return await pantry.record_consumption(await _get_client(), product_name, quantity)
-
-
-@mcp.tool()
-async def get_expiring_items() -> list[dict[str, Any]]:
-    """Return open batches sorted by expiry date, soonest first."""
-    return await pantry.get_expiring_items(await _get_client())
+from pantry_mcp.mcp_server import mcp
+from pantry_mcp.nutrition import (
+    tools as _nutrition_tools,  # noqa: F401  (registra i tool)
+)
+from pantry_mcp.pantry import tools as _pantry_tools  # noqa: F401  (registra i tool)
 
 
 def _extract_store_id(payload: dict) -> int:
@@ -155,13 +73,19 @@ class _BearerAuthMiddleware(BaseHTTPMiddleware):
         except JWTValidationError:
             return _unauthorized(settings)
 
-        token_reset = _current_user_token.set(token)
-        store_reset = _current_store_id.set(store_id)
+        token_reset = context.current_user_token.set(token)
+        store_reset = context.current_store_id.set(store_id)
+        # sub assente/non valido: nessun 401 (i tool pantry non ne hanno bisogno),
+        # solo i tool nutrizione falliscono (fail closed).
+        sub = payload.get("sub")
+        sub_reset = context.current_user_sub.set(sub) if isinstance(sub, str) and sub else None
         try:
             return await call_next(request)
         finally:
-            _current_user_token.reset(token_reset)
-            _current_store_id.reset(store_reset)
+            if sub_reset is not None:
+                context.current_user_sub.reset(sub_reset)
+            context.current_user_token.reset(token_reset)
+            context.current_store_id.reset(store_reset)
 
 
 async def health(request: Request) -> JSONResponse:
@@ -183,6 +107,13 @@ async def oauth_protected_resource(request: Request) -> JSONResponse:
                 f"{settings.keycloak_url}/realms/{settings.keycloak_realm}"
             ],
             "bearer_methods_supported": ["header"],
+            # Senza questo campo, alcuni client (es. Claude) risalgono a
+            # scopes_supported nel discovery OIDC di Keycloak, che è per
+            # l'intero realm (include scope di altri client come
+            # restrackit-backend-audience, riservato a pantry-mcp-token-
+            # exchange) e viene rifiutato da Keycloak con "Invalid scopes".
+            # pantry-mcp-connector richiede solo openid.
+            "scopes_supported": ["openid"],
         }
     )
 

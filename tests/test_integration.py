@@ -22,10 +22,14 @@ import os
 import httpx
 import pytest
 
-from pantry_mcp.auth import TokenExchanger
+from pantry_mcp.auth.exchange import TokenExchanger
 from pantry_mcp.config import get_settings
-from pantry_mcp.pantry import add_purchase, get_pantry_status, record_consumption
-from pantry_mcp.restrackit_client import RestrackitClient
+from pantry_mcp.pantry.client import RestrackitClient
+from pantry_mcp.pantry.service import (
+    add_purchase,
+    get_pantry_status,
+    record_consumption,
+)
 
 pytestmark = pytest.mark.integration
 

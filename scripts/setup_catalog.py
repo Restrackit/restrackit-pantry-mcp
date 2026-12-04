@@ -14,9 +14,9 @@ Requires a store already created on restrackit-core and a fully configured
 import asyncio
 import sys
 
-from pantry_mcp.auth import TokenProvider
+from pantry_mcp.auth.exchange import TokenProvider
 from pantry_mcp.config import get_settings
-from pantry_mcp.restrackit_client import RestrackitClient
+from pantry_mcp.pantry.client import RestrackitClient
 
 INITIAL_CATEGORIES = ["alimentari", "pulizia", "igiene casa"]
 STORAGE_METHODS = ["dispensa", "frigo", "congelatore"]
