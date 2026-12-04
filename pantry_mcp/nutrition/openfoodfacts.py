@@ -9,8 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 import httpx
 
-from pantry_mcp.nutrition.service import _BARCODE_RE
-from pantry_mcp.nutrition.validation import clean_label
+from pantry_mcp.nutrition.validation import BARCODE_RE, clean_label
 
 _BASE = "https://world.openfoodfacts.org"
 _FIELDS = "code,product_name,brands,nutriments"
@@ -67,6 +66,11 @@ def _result(p: object) -> dict:
     }
 
 
+def _has_nutrition(result: dict) -> bool:
+    """True se almeno un valore nutrizionale e' presente."""
+    return any(result[k] is not None for k in _NUTRIMENTS)
+
+
 async def search_open_food_facts(
     query: str | None = None,
     barcode: str | None = None,
@@ -76,7 +80,7 @@ async def search_open_food_facts(
     if (query is None) == (barcode is None):
         raise ValueError("provide exactly one of query or barcode")
     if barcode is not None:
-        if not (isinstance(barcode, str) and _BARCODE_RE.fullmatch(barcode)):
+        if not (isinstance(barcode, str) and BARCODE_RE.fullmatch(barcode)):
             raise ValueError("barcode must be 8 to 14 digits")
         url, params = f"{_BASE}/api/v2/product/{barcode}.json", {"fields": _FIELDS}
     else:
@@ -120,9 +124,13 @@ async def search_open_food_facts(
 
     if barcode is not None:
         if data.get("status") != 1 or not isinstance(data.get("product"), dict):
-            return []
-        return [_result(data["product"])]
-    products = data.get("products")
-    if not isinstance(products, list):
-        raise OpenFoodFactsError(_UNAVAILABLE)
-    return [_result(p) for p in products[:5]]
+            results = []
+        else:
+            results = [_result(data["product"])]
+    else:
+        products = data.get("products")
+        if not isinstance(products, list):
+            raise OpenFoodFactsError(_UNAVAILABLE)
+        results = [_result(p) for p in products[:5]]
+    # righe con solo barcode+nome (nessun valore) non servono al flusso di log
+    return [r for r in results if _has_nutrition(r)]

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 ROME = ZoneInfo("Europe/Rome")
 
 SLOTS = ("colazione", "pranzo", "cena", "spuntino")
+BARCODE_RE = re.compile(r"[0-9]{8,14}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 _TENTH = Decimal("0.1")

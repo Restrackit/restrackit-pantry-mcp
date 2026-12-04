@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from pantry_mcp.nutrition.store import NutritionStore
 from pantry_mcp.nutrition.validation import (
+    BARCODE_RE,
     clean_label,
     normalize_name,
     parse_date,
@@ -26,7 +27,6 @@ from pantry_mcp.nutrition.validation import (
 )
 
 _MEAL_ID_RE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9a-f]{32})")
-_BARCODE_RE = re.compile(r"[0-9]{8,14}")
 _SOURCES = ("manual", "open_food_facts")
 _MACROS = ("kcal", "protein_g", "carbs_g", "fat_g", "fiber_g")
 
@@ -82,7 +82,7 @@ async def set_product_nutrition(
     if source not in _SOURCES:
         raise ValueError("source must be one of: " + ", ".join(_SOURCES))
     if barcode is not None and not (
-        isinstance(barcode, str) and _BARCODE_RE.fullmatch(barcode)
+        isinstance(barcode, str) and BARCODE_RE.fullmatch(barcode)
     ):
         raise ValueError("barcode must be 8 to 14 digits")
     macros = validate_per_100g(kcal, protein_g, carbs_g, fat_g, fiber_g)

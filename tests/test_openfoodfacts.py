@@ -95,6 +95,31 @@ async def test_rate_limited():
 
 
 @respx.mock
+async def test_search_drops_rows_without_any_nutrition():
+    no_values = _product(
+        code="1111111111111", product_name="Solo nome", nutriments={}
+    )
+    one_value = _product(
+        code="2222222222222", product_name="Solo fibre",
+        nutriments={"fiber_100g": 1.5},
+    )
+    respx.get(SEARCH_URL).respond(
+        json={"products": [no_values, one_value, _product()]}
+    )
+    res = await search_open_food_facts(query="x")
+    assert [r["barcode"] for r in res] == ["2222222222222", "3017620422003"]
+    assert res[0]["fiber_g"] == 1.5
+
+
+@respx.mock
+async def test_barcode_without_any_nutrition_returns_empty():
+    respx.get(PRODUCT_URL).respond(
+        json={"status": 1, "product": _product(nutriments={})}
+    )
+    assert await search_open_food_facts(barcode="3017620422003") == []
+
+
+@respx.mock
 async def test_no_retry():
     route = respx.get(PRODUCT_URL).respond(500)
     with pytest.raises(OpenFoodFactsError):
@@ -113,17 +138,23 @@ async def test_user_agent_exact_and_nothing_else_personal():
 
 
 @respx.mock
-async def test_uses_injected_client_and_5s_timeout():
+async def test_uses_injected_client_and_5s_timeout_everywhere():
     route = respx.get(PRODUCT_URL).respond(json={"status": 0})
     async with httpx.AsyncClient() as c:
         await search_open_food_facts(barcode="3017620422003", client=c)
         assert not c.is_closed
-    assert route.calls[0].request.extensions["timeout"]["read"] == 5.0
+    assert route.calls[0].request.extensions["timeout"] == {
+        "connect": 5.0,
+        "read": 5.0,
+        "write": 5.0,
+        "pool": 5.0,
+    }
 
 
 @pytest.mark.parametrize("kw", [
     {}, {"query": "a", "barcode": "3017620422003"},
     {"barcode": "123"}, {"barcode": "30176204220ab"}, {"barcode": "1" * 15},
+    {"barcode": "١٢٣٤٥٦٧٨"},
     {"query": "  "}, {"query": "x" * 101},
 ])
 async def test_invalid_args(kw):
