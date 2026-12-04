@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -34,6 +35,7 @@ def test_nutrition_table(template):
     table = next(iter(tables.values()))
     props = table["Properties"]
     assert table["DeletionPolicy"] == "Retain"
+    assert table["UpdateReplacePolicy"] == "Retain"
     assert props["BillingMode"] == "PAY_PER_REQUEST"
     assert props["PointInTimeRecoverySpecification"] == {"PointInTimeRecoveryEnabled": True}
     assert props["KeySchema"] == [
@@ -44,9 +46,17 @@ def test_nutrition_table(template):
 
 
 def test_lambda_env_has_table_name(template):
+    table_id = next(iter(template.find_resources("AWS::DynamoDB::Table")))
+    # Ref alla tabella, non una stringa letterale (il nome fisico lo decide CFN)
     template.has_resource_properties(
         "AWS::Lambda::Function",
-        {"Environment": {"Variables": Match.object_like({"NUTRITION_TABLE_NAME": {"Ref": Match.any_value()}})}},
+        {
+            "Environment": {
+                "Variables": Match.object_like(
+                    {"NUTRITION_TABLE_NAME": {"Ref": table_id}}
+                )
+            }
+        },
     )
 
 
@@ -65,3 +75,31 @@ def test_dynamodb_iam_is_least_privilege(template):
         ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query"]
     )
     assert st["Resource"] == {"Fn::GetAtt": [table_id, "Arn"]}
+
+
+def test_secrets_manager_statement_still_present(template):
+    policies = [
+        p
+        for p in template.find_resources("AWS::IAM::Policy").values()
+        if any(
+            st.get("Action") == "secretsmanager:GetSecretValue"
+            for st in p["Properties"]["PolicyDocument"]["Statement"]
+        )
+    ]
+    assert len(policies) == 1
+    statements = policies[0]["Properties"]["PolicyDocument"]["Statement"]
+    dynamo = [
+        st
+        for st in statements
+        if st.get("Action")
+        == [
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:Query",
+        ]
+    ]
+    secrets = [st for st in statements if st.get("Action") == "secretsmanager:GetSecretValue"]
+    # la policy del ruolo ha ancora entrambe le grant, secret accanto a dynamodb
+    assert len(dynamo) == 1 and len(secrets) == 1
+    assert "pantry-mcp/token-exchange-client" in json.dumps(secrets[0]["Resource"])
