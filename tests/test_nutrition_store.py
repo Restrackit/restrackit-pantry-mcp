@@ -193,6 +193,20 @@ def test_same_ids_do_not_collide_or_alter(a, b, table):
 
 
 def test_sub_prefix_is_not_a_leak(table):
-    # "user" non deve vedere gli item di "user-a" (pk esatto, non prefisso)
-    NutritionStore(table, "user-a").put_goals({"kcal": Decimal("2000.0")})
-    assert NutritionStore(table, "user").get_goals() is None
+    # "user" non deve vedere gli item di "user-a" (pk esatto, non prefisso);
+    # nemmeno un sub che contiene '#': le chiavi restano nella sua partizione.
+    a = NutritionStore(table, "user-a")
+    _fill_a(a)
+    for sub in ("user", "USER#user-a"):
+        other = NutritionStore(table, sub)
+        assert other.get_product("pasta") is None
+        assert other.list_meals(D1, D3) == []
+        assert other.list_weights(D1, D3) == []
+        assert other.get_goals() is None
+        assert other.delete_meal(D1, "h1") is False
+    assert len(a.list_meals(D1, D1)) == 1
+
+    hashy = NutritionStore(table, "USER#user-a")
+    hashy.put_goals({"kcal": Decimal("1.0")})
+    assert a.get_goals()["kcal"] == Decimal("2000.0")
+    assert hashy.get_goals()["kcal"] == Decimal("1.0")
