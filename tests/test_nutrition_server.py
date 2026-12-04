@@ -7,6 +7,8 @@ import httpx
 import pytest
 import respx
 from moto import mock_aws
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from pantry_mcp import server
@@ -20,7 +22,16 @@ from tests.test_server import (  # noqa: F401
 
 CERTS = "https://kc.example.com/realms/restrackit/protocol/openid-connect/certs"
 TOKEN_URL = "https://kc.example.com/realms/restrackit/protocol/openid-connect/token"
-FORBIDDEN = {"user", "sub", "store", "store_id", "owner"}
+FORBIDDEN = {
+    "user",
+    "sub",
+    "store",
+    "store_id",
+    "owner",
+    "owner_sub",
+    "subject",
+    "tenant",
+}
 
 
 @pytest.fixture
@@ -49,13 +60,32 @@ def table(monkeypatch, _settings_env):  # noqa: F811
     server._get_nutrition_table.cache_clear()
 
 
+def _headers(token):
+    return {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+
+def _rpc(client, token, method, params, request_id):
+    r = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        },
+        headers=_headers(token),
+    )
+    assert r.status_code == 200
+    return r.json()["result"]
+
+
 class _Session:
     def __init__(self, token):
-        self.headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
+        self.token = token
         self.client = TestClient(server.create_app())
         self._id = 0
 
@@ -76,13 +106,7 @@ class _Session:
 
     def _rpc(self, method, params):
         self._id += 1
-        r = self.client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": self._id, "method": method, "params": params},
-            headers=self.headers,
-        )
-        assert r.status_code == 200
-        return r.json()["result"]
+        return _rpc(self.client, self.token, method, params, self._id)
 
     def tools(self):
         return self._rpc("tools/list", {})["tools"]
@@ -177,6 +201,87 @@ def test_token_without_sub_pantry_still_works_nutrition_fails(table):
         assert s.call("get_pantry_status") == (False, {})
         err, text = s.call("get_goals")
         assert err and "Missing user identity" in text
+
+
+@respx.mock
+def test_sub_is_not_leaked_to_a_later_request_without_sub(table):
+    pk, kid = _keys()
+    token_a = _tok(pk, kid, "user-a")
+    token_no_sub = _tok(pk, kid, None)
+    client = TestClient(server.create_app())
+    with client:
+        _rpc(
+            client,
+            token_a,
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
+            1,
+        )
+        first = _rpc(
+            client, token_a, "tools/call",
+            {"name": "get_goals", "arguments": {}}, 2,
+        )
+        assert not first.get("isError")
+        # stessa app, token valido ma senza sub: il sub di A e' stato resettato
+        second = _rpc(
+            client, token_no_sub, "tools/call",
+            {"name": "get_goals", "arguments": {}}, 3,
+        )
+    assert second["isError"]
+    assert "Missing user identity" in second["content"][0]["text"]
+
+
+@respx.mock
+def test_empty_sub_pantry_still_works_nutrition_fails(table):
+    pk, kid = _keys()
+    respx.post(TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": "x", "expires_in": 300})
+    )
+    respx.get("https://api.example.com/v1/inventory/list").mock(
+        return_value=httpx.Response(
+            200, json={"status": "ok", "count": 0, "items": [], "next_cursor": None}
+        )
+    )
+    with _Session(_tok(pk, kid, "")) as s:
+        assert s.call("get_pantry_status") == (False, {})
+        err, text = s.call("get_goals")
+    assert err and "Missing user identity" in text
+
+
+@pytest.mark.parametrize("sub_claim", [None, "", 123])
+async def test_invalid_sub_claim_leaves_context_var_unset(
+    monkeypatch, _settings_env, sub_claim  # noqa: F811
+):
+    # Il middleware non fa 401 e non setta il ContextVar per sub non valido.
+    # Nota: None e non-str sono gia' rifiutati da python-jose in validate_user_token
+    # (401 uniforme), quindi qui si testa direttamente il guard del middleware.
+    async def fake_validate(settings, token):
+        return {"store_id": ["1"], "sub": sub_claim}
+
+    monkeypatch.setattr(server, "validate_user_token", fake_validate)
+    seen = {}
+
+    async def call_next(request):
+        seen["sub"] = server._current_user_sub.get(None)
+        return JSONResponse({"ok": True})
+
+    middleware = server._BearerAuthMiddleware(app=None)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
+            "headers": [(b"authorization", b"Bearer any")],
+            "query_string": b"",
+        }
+    )
+    response = await middleware.dispatch(request, call_next)
+    assert response.status_code == 200
+    assert seen["sub"] is None
 
 
 @respx.mock
