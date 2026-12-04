@@ -146,7 +146,7 @@ def test_schemas_have_no_identity_params(table):
     pk, kid = _keys()
     with _Session(_tok(pk, kid, "a")) as s:
         tools = s.tools()
-    assert len(tools) == 8 + 12
+    assert len(tools) == 8 + 12 + 9
     for t in tools:
         props = set(t["inputSchema"].get("properties", {}))
         assert not props & FORBIDDEN, t["name"]

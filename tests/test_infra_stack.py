@@ -103,3 +103,15 @@ def test_secrets_manager_statement_still_present(template):
     # la policy del ruolo ha ancora entrambe le grant, secret accanto a dynamodb
     assert len(dynamo) == 1 and len(secrets) == 1
     assert "pantry-mcp/token-exchange-client" in json.dumps(secrets[0]["Resource"])
+
+
+def test_cookidoo_secret_is_read_only_and_wired(template):
+    fn = next(iter(template.find_resources("AWS::Lambda::Function", {"Properties": {"Handler": Match.string_like_regexp(".*handler")}}).values()))
+    assert fn["Properties"]["Environment"]["Variables"]["COOKIDOO_SECRET_NAME"] == "pantry-mcp/cookidoo"
+    secrets = [
+        st
+        for pol in template.find_resources("AWS::IAM::Policy").values()
+        for st in pol["Properties"]["PolicyDocument"]["Statement"]
+        if st.get("Action") == "secretsmanager:GetSecretValue"
+    ]
+    assert "pantry-mcp/cookidoo" in json.dumps(secrets[0]["Resource"])
