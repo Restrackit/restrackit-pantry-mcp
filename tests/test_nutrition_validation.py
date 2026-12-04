@@ -41,6 +41,22 @@ def test_to_decimal_rejects_non_numbers(bad):
     err(to_decimal, bad)
 
 
+@pytest.mark.parametrize("big", [1e30, 10**40, "1e30", Decimal("1e30"), -1e30])
+def test_to_decimal_rejects_out_of_range_magnitude(big):
+    msg = err(to_decimal, big, "grams")
+    assert "grams" in msg and "out of range" in msg
+    assert "30" not in msg and "40" not in msg
+
+
+def test_validate_grams_huge_is_value_error():
+    assert "grams" in err(validate_grams, 1e30)
+
+
+def test_range_checks_run_after_rounding():
+    assert validate_grams(5000.04) == Decimal("5000.0")
+    assert "grams" in err(validate_grams, 5000.06)
+
+
 def test_today_rome_uses_rome_timezone():
     assert ROME.key == "Europe/Rome"
     assert isinstance(today_rome(), date)
@@ -85,6 +101,8 @@ def test_clean_label_trims_and_limits():
     assert "description" in err(clean_label, "   ", "description")
     assert "control" in err(clean_label, "a\x00b", "description")
     assert "control" in err(clean_label, "a\nb", "description")
+    assert "control" in err(clean_label, "a\u2028b", "description")
+    assert "control" in err(clean_label, "a\u2029b", "description")
 
 
 def test_normalize_name_validates_like_label():
@@ -210,11 +228,12 @@ def test_goals_limits_and_requirement():
         (validate_totals, (0, 99999, 0, 0)),
         (validate_goals, (99999, None)),
         (validate_goals, (None, 99999)),
-        (to_decimal, (True,)),
+        (validate_grams, (12345.678,)),
     ],
 )
 def test_errors_do_not_echo_value(fn, args):
-    assert "99999" not in err(fn, *args)
+    msg = err(fn, *args)
+    assert "99999" not in msg and "12345" not in msg
 
 
 def test_text_errors_do_not_echo_value():
@@ -223,4 +242,5 @@ def test_text_errors_do_not_echo_value():
     assert "secretvalue" not in err(to_decimal, "secretvalue")
     assert "2020-01-01" not in err(parse_date, "2020-01-01", today=TODAY)
     assert "2027-01-01" not in err(parse_date, "2027-01-01", today=TODAY)
-    assert "x" * 101 not in err(clean_label, "x" * 101, "description")
+    assert "UNIQUEMARK" not in err(clean_label, "UNIQUEMARK" * 11, "description")
+    assert "UNIQUEMARK" not in err(clean_label, "UNIQUEMARK\x00", "description")

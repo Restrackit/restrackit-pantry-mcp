@@ -13,7 +13,7 @@ ROME = ZoneInfo("Europe/Rome")
 
 SLOTS = ("colazione", "pranzo", "cena", "spuntino")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 _TENTH = Decimal("0.1")
 
 
@@ -31,7 +31,10 @@ def to_decimal(x: object, field: str = "value") -> Decimal:
         raise ValueError(f"{field} must be a number") from None
     if not d.is_finite():
         raise ValueError(f"{field} must be a finite number")
-    return d.quantize(_TENTH, rounding=ROUND_HALF_UP)
+    try:
+        return d.quantize(_TENTH, rounding=ROUND_HALF_UP)
+    except InvalidOperation:  # valori enormi: precisione del contesto superata
+        raise ValueError(f"{field} is out of range") from None
 
 
 def _ranged(x: object, field: str, lo: float, hi: float, *, lo_exclusive: bool = False) -> Decimal:
