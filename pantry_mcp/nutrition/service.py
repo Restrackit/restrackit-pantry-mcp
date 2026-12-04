@@ -25,8 +25,8 @@ from pantry_mcp.nutrition.validation import (
     validate_weight,
 )
 
-_MEAL_ID_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_([0-9a-f]{32})")
-_BARCODE_RE = re.compile(r"\d{8,14}")
+_MEAL_ID_RE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9a-f]{32})")
+_BARCODE_RE = re.compile(r"[0-9]{8,14}")
 _SOURCES = ("manual", "open_food_facts")
 _MACROS = ("kcal", "protein_g", "carbs_g", "fat_g", "fiber_g")
 

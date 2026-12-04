@@ -12,12 +12,12 @@ ID_RE = r"\d{4}-\d{2}-\d{2}_[0-9a-f]{32}"
 
 
 @pytest.fixture
-def st(monkeypatch):
+def table(monkeypatch):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
     with mock_aws():
-        t = boto3.resource("dynamodb").create_table(
+        yield boto3.resource("dynamodb").create_table(
             TableName="nutrition",
             KeySchema=[
                 {"AttributeName": "pk", "KeyType": "HASH"},
@@ -29,7 +29,11 @@ def st(monkeypatch):
             ],
             BillingMode="PAY_PER_REQUEST",
         )
-        yield NutritionStore(t, "user-a")
+
+
+@pytest.fixture
+def st(table):
+    return NutritionStore(table, "user-a")
 
 
 async def _pasta(st, **kw):
@@ -153,6 +157,27 @@ async def test_delete(st):
     ):
         with pytest.raises(ValueError, match="meal_id"):
             await s.delete_meal(st, bad)
+
+
+async def test_delete_meal_of_another_owner_is_not_found(st, table):
+    m = await s.log_meal(
+        st, "cena", description="p", kcal=1, protein_g=1, carbs_g=1, fat_g=1, today=T
+    )
+    other = NutritionStore(table, "user-b")
+    assert (await s.delete_meal(other, m["meal_id"])) == {"deleted": False}
+    assert len((await s.get_daily_summary(st, today=T))["meals"]) == 1
+
+
+async def test_unicode_digits_rejected(st):
+    # \d di Python accetta cifre Unicode: barcode e meal_id devono accettare solo [0-9]
+    with pytest.raises(ValueError, match="barcode"):
+        await _pasta(st, barcode="١٢٣٤٥٦٧٨")
+    m = await s.log_meal(
+        st, "cena", description="p", kcal=1, protein_g=1, carbs_g=1, fat_g=1, today=T
+    )
+    day, h = m["meal_id"].split("_")
+    with pytest.raises(ValueError, match="meal_id"):
+        await s.delete_meal(st, day.replace("2026", "٢٠٢٦", 1) + "_" + h)
 
 
 async def test_daily_totals(st):
