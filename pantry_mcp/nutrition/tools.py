@@ -10,12 +10,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pantry_mcp import context
 from pantry_mcp.config import get_settings
 from pantry_mcp.mcp_server import mcp
+from pantry_mcp.nutrition import health_import
 from pantry_mcp.nutrition import service as nutrition
 from pantry_mcp.nutrition.openfoodfacts import (
     OpenFoodFactsError,
     search_open_food_facts,
 )
-from pantry_mcp.nutrition.store import NutritionStore
+from pantry_mcp.nutrition.store import ImportStore, NutritionStore
 
 # boto3/botocore a DEBUG loggano parametri e risposte complete di ogni chiamata
 # DynamoDB (peso, pasti, macro): li teniamo ad almeno WARNING anche se qualcuno
@@ -216,3 +217,40 @@ async def set_goals(kcal: float | None = None, protein_g: float | None = None) -
 async def get_goals() -> dict[str, Any]:
     """Return the current daily goals (``null`` for the ones not set)."""
     return await nutrition.get_goals(_get_nutrition_store())
+
+
+# --- import da Rapidi (vedi health_import.py): il token non e' mai loggato ----
+def _import_store() -> ImportStore:
+    _get_nutrition_store()  # stessi controlli: modulo configurato e identita' presente
+    return ImportStore(_get_nutrition_table(get_settings().nutrition_table_name))
+
+
+@mcp.tool()
+@_nutrition_tool
+async def create_import_token() -> dict[str, Any]:
+    """Create the personal token for the iPhone Shortcuts import (``POST /health-import``).
+
+    The token is returned ONCE and cannot be recovered; only its hash is stored.
+    It works only for that endpoint (weight, steps, body fat), not for these tools.
+    Creating a new token revokes the previous one.
+    """
+    return await health_import.create_token(
+        _get_nutrition_store(), _import_store(), context.current_user_sub.get()
+    )
+
+
+@mcp.tool()
+@_nutrition_tool
+async def revoke_import_token() -> dict[str, Any]:
+    """Revoke the personal import token; the Shortcut stops working immediately."""
+    return await health_import.revoke_token(_get_nutrition_store(), _import_store())
+
+
+@mcp.tool()
+@_nutrition_tool
+async def get_daily_steps(from_date: str, to_date: str) -> dict[str, Any]:
+    """Return the daily steps imported from Apple Health between two dates (``YYYY-MM-DD``, inclusive).
+
+    Days with no import are omitted. Dates cannot be in the future or older than 365 days.
+    """
+    return await health_import.get_daily_steps(_get_nutrition_store(), from_date, to_date)

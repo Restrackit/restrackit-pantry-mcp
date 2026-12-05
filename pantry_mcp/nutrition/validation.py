@@ -117,8 +117,23 @@ def validate_totals(kcal, protein_g, carbs_g, fat_g, fiber_g=None) -> dict[str, 
     return _macros(kcal, protein_g, carbs_g, fat_g, fiber_g, 10000, 2000)
 
 
-def validate_weight(kg: object) -> Decimal:
-    return _ranged(kg, "weight_kg", 20, 400)
+def validate_weight(kg: object, hi: float = 400) -> Decimal:
+    return _ranged(kg, "weight_kg", 20, hi)
+
+
+def validate_body_fat(pct: object) -> Decimal:
+    return _ranged(pct, "body_fat_pct", 1, 80)
+
+
+def validate_steps(steps: object) -> int:
+    """Passi giornalieri: numero intero 0-100000 (8432.0 ok; 8432.5, bool, NaN, stringhe no)."""
+    if isinstance(steps, bool) or not isinstance(steps, (int, float)):
+        raise ValueError("steps must be a number")  # noqa: TRY004 - contratto: sempre ValueError
+    if isinstance(steps, float) and not steps.is_integer():  # False anche per NaN e inf
+        raise ValueError("steps must be a whole number")
+    if not 0 <= steps <= 100000:
+        raise ValueError("steps must be >= 0 and <= 100000")
+    return int(steps)
 
 
 def validate_goals(kcal=None, protein_g=None) -> dict[str, Decimal]:

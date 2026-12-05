@@ -46,6 +46,7 @@ class PantryMcpStack(Stack):
             partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
             sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            time_to_live_attribute="expires_at",  # contatori di rate limit dell'import
             point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
                 point_in_time_recovery_enabled=True
             ),
@@ -111,6 +112,18 @@ class PantryMcpStack(Stack):
                     "dynamodb:Query",
                 ],
                 resources=[nutrition_table.table_arn],
+            )
+        )
+
+        # UpdateItem solo per i contatori di rate limit dell'import (RATE#<hash>):
+        # la condizione sulle chiavi di partizione lo vieta su USER#<sub> e IMPORT#<hash>.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:UpdateItem"],
+                resources=[nutrition_table.table_arn],
+                conditions={
+                    "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["RATE#*"]}
+                },
             )
         )
 

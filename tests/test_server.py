@@ -233,6 +233,9 @@ def test_mcp_handshake_lists_all_tools():
         "get_weight_history",
         "set_goals",
         "get_goals",
+        "create_import_token",
+        "revoke_import_token",
+        "get_daily_steps",
     }
 
 

@@ -95,9 +95,68 @@ class NutritionStore:
     def list_weights(self, start: date, end: date) -> list[dict]:
         return self._query_range(f"WEIGHT#{start.isoformat()}", f"WEIGHT#{end.isoformat()}")
 
+    # --- passi e grasso corporeo (import da Salute) -----------------------
+    def put_steps(self, day: date, steps: int) -> None:
+        self._put(f"STEPS#{day.isoformat()}", {"steps": steps})
+
+    def list_steps(self, start: date, end: date) -> list[dict]:
+        return self._query_range(f"STEPS#{start.isoformat()}", f"STEPS#{end.isoformat()}")
+
+    def put_body_fat(self, day: date, pct) -> None:
+        self._put(f"BODYFAT#{day.isoformat()}", {"pct": pct})
+
+    # --- puntatore al token di import (uno per utente) -------------------
+    def get_import_token_hash(self) -> str | None:
+        item = self._get("IMPORT_TOKEN")
+        return item["token_hash"] if item else None
+
+    def put_import_token_hash(self, token_hash: str) -> None:
+        self._put("IMPORT_TOKEN", {"token_hash": token_hash})
+
+    def delete_import_token_hash(self) -> None:
+        self._table.delete_item(Key=self._key("IMPORT_TOKEN"))
+
     # --- obiettivi ------------------------------------------------------
     def get_goals(self) -> dict | None:
         return self._get("GOALS")
 
     def put_goals(self, goals: dict) -> None:
         self._put("GOALS", goals)
+
+
+class ImportStore:
+    """Token di import e contatori di rate limit: partizioni proprie, mai quelle utente.
+
+    Le chiavi derivano solo dall'hash del token (SHA-256, 256 bit di entropia: non
+    enumerabile). Dall'hash si ricava il `sub` proprietario; nessun dato di salute passa di qui.
+    """
+
+    def __init__(self, table):
+        self._table = table
+
+    def put_token(self, token_hash: str, owner_sub: str) -> None:
+        self._table.put_item(
+            Item={"pk": f"IMPORT#{token_hash}", "sk": "TOKEN", "sub": owner_sub}
+        )
+
+    def get_owner(self, token_hash: str) -> tuple[str, str] | None:
+        """(hash salvato, sub) del token, o None se sconosciuto/revocato."""
+        item = self._table.get_item(
+            Key={"pk": f"IMPORT#{token_hash}", "sk": "TOKEN"}, ConsistentRead=True
+        ).get("Item")
+        if not item:
+            return None
+        return item["pk"].removeprefix("IMPORT#"), item["sub"]
+
+    def delete_token(self, token_hash: str) -> None:
+        self._table.delete_item(Key={"pk": f"IMPORT#{token_hash}", "sk": "TOKEN"})
+
+    def hit(self, token_hash: str, window: str, expires_at: int) -> int:
+        """Conta una richiesta nella finestra (atomico) e ritorna il totale della finestra."""
+        resp = self._table.update_item(
+            Key={"pk": f"RATE#{token_hash}", "sk": f"W#{window}"},
+            UpdateExpression="ADD n :one SET expires_at = :exp",
+            ExpressionAttributeValues={":one": 1, ":exp": expires_at},
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(resp["Attributes"]["n"])

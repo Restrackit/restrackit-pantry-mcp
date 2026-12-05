@@ -71,6 +71,9 @@ configured (`NUTRITION_TABLE_NAME`, set by the CDK stack).
 | `get_weight_history` | Recorded weights of the last N days (default 30) |
 | `set_goals` | Set the daily kcal and/or protein goal; an omitted goal keeps its previous value |
 | `get_goals` | Return the current daily goals |
+| `create_import_token` | Create the personal token for the Shortcuts import below; shown once, only its hash is stored, a new token replaces the old one |
+| `revoke_import_token` | Revoke the import token |
+| `get_daily_steps` | Daily steps imported from Apple Health between two dates (inclusive) |
 
 ## Nutrition module
 
@@ -95,6 +98,61 @@ Open Food Facts lookups send only the search text or barcode, plus a fixed
 token or health value is sent. On the logging side, health values (weights,
 meals, nutrition facts) are never written to logs, and validation errors
 name the field and the limit but never echo the received value.
+
+### Health import from iPhone Shortcuts
+
+`POST /health-import` lets a Shortcut push weight, steps and body fat read
+from Apple Health straight into the diary, without going through the AI.
+It is not an MCP tool and not a JWT endpoint: it has its own personal token.
+
+1. Ask Claude to call `create_import_token`. The token (`pmi_...`, 256 bits)
+   is shown **once**; only its SHA-256 hash is stored, tied to your `sub`
+   (one token per user: creating a new one revokes the previous one).
+   Note that the token passes through the chat once, when it is created.
+2. In the Shortcut, "Get contents of URL": `POST`, header
+   `Authorization: Bearer <token>`, JSON body.
+3. To stop it: `revoke_import_token`.
+
+```bash
+curl -X POST https://auth.restrackit.it/pantry-mcp/health-import \
+  -H "Authorization: Bearer pmi_..." \
+  -H "Content-Type: application/json" \
+  -d '{"date": "2026-12-05", "weight_kg": 79.4, "steps": 8432, "body_fat_pct": 21.5}'
+# {"saved": {"date": "2026-12-05", "weight_kg": 79.4, "steps": 8432, "body_fat_pct": 21.5}}
+```
+
+Body: JSON object, max 4 KB, unknown fields rejected, at least one of the
+three values. `date` (`YYYY-MM-DD`, Europe/Rome, default today, same limits
+as the other tools), `weight_kg` 20-300, `steps` whole number 0-100000,
+`body_fat_pct` 1-80. Identity comes only from the token, never from the body.
+
+| Status | Meaning |
+|---|---|
+| 200 | `{"saved": {...}}` with what was stored |
+| 401 | missing, wrong or revoked token (a JWT is not accepted here) |
+| 413 | body larger than 4 KB |
+| 422 | invalid body; `detail` names the field and the limit, never the value |
+| 429 | more than 60 requests per hour for that token (`Retry-After` in seconds) |
+
+Upserts are per day, so the Shortcut can run many times: steps of the day
+are overwritten (a later run with a higher total simply replaces it).
+Weight uses the same logic as `log_weight`: one value per day, the last one
+received wins, so send the most recent sample, not all of them. A weight
+sent here and one logged with `log_weight` for the same day overwrite each
+other. Body fat is stored per day too, but there is no tool to read it yet;
+steps are read with `get_daily_steps`. Nothing computes calorie burn from
+steps. The rate limit is a fixed one-hour window counted per token (UTC
+hour), DynamoDB-backed with a TTL; requests with an unknown token cannot be
+counted per token and are only covered by the API Gateway throttle.
+
+Storage and IAM: the Lambda role is unchanged except for `dynamodb:UpdateItem`,
+allowed only on partition keys `RATE#*` (`dynamodb:LeadingKeys`). Items:
+`IMPORT#<hash>` (token → sub), `USER#<sub>` / `IMPORT_TOKEN` (hash pointer,
+for revocation), `STEPS#<date>`, `BODYFAT#<date>`, `WEIGHT#<date>`,
+`RATE#<hash>` (counters with TTL on `expires_at`). Data of one user is only
+reachable with their own token because the owner is read from the token
+record and the store builds every key from it. Neither the token nor any
+health value is ever logged, even on errors.
 
 ### Deleting a user's nutrition data
 
@@ -129,6 +187,10 @@ for f in request_key_batch_*.json; do
   aws dynamodb batch-write-item --request-items "file://$f"
 done
 ```
+
+Also remove the user's import token, if any: read `token_hash` from the
+item `pk = USER#<sub>, sk = IMPORT_TOKEN`, then delete `pk = IMPORT#<token_hash>,
+sk = TOKEN` (the `USER#<sub>` query above already covers the pointer).
 
 Because point-in-time recovery is enabled, the deleted items remain
 recoverable from the table's continuous backups for up to 35 days after
