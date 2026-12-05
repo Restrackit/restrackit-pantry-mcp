@@ -13,8 +13,9 @@ from pantry_mcp.cookidoo import (
     tools as _cookidoo_tools,  # noqa: F401  (registra i tool)
 )
 from pantry_mcp.mcp_server import mcp
+from pantry_mcp.nutrition import health_import
 from pantry_mcp.nutrition import (
-    tools as _nutrition_tools,  # noqa: F401  (registra i tool)
+    tools as _nutrition_tools,
 )
 from pantry_mcp.pantry import tools as _pantry_tools  # noqa: F401  (registra i tool)
 
@@ -59,7 +60,8 @@ class _BearerAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         """Reject requests with no bearer token or one that fails JWT validation."""
         if (
-            request.url.path in ("/health", _PROTECTED_RESOURCE_PATH)
+            # /health-import ha il proprio token (non un JWT): lo valida l'handler
+            request.url.path in ("/health", health_import.IMPORT_PATH, _PROTECTED_RESOURCE_PATH)
             or request.method == "OPTIONS"
         ):
             return await call_next(request)
@@ -94,6 +96,13 @@ class _BearerAuthMiddleware(BaseHTTPMiddleware):
 async def health(request: Request) -> JSONResponse:
     """Liveness check, reachable without authentication."""
     return JSONResponse({"status": "ok"})
+
+
+async def health_import_endpoint(request: Request):
+    """POST /health-import: peso e passi da Rapidi, autenticato col token di import."""
+    name = get_settings().nutrition_table_name
+    table = _nutrition_tools._get_nutrition_table(name) if name else None
+    return await health_import.handle(request, table)
 
 
 async def oauth_protected_resource(request: Request) -> JSONResponse:
@@ -144,6 +153,7 @@ def create_app():
         allow_headers=["*"],
     )
     new_app.add_route("/health", health)
+    new_app.add_route(health_import.IMPORT_PATH, health_import_endpoint, methods=["POST"])
     new_app.add_route(_PROTECTED_RESOURCE_PATH, oauth_protected_resource)
     return new_app
 

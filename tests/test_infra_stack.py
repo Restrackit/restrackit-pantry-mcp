@@ -68,13 +68,25 @@ def test_dynamodb_iam_is_least_privilege(template):
         for st in pol["Properties"]["PolicyDocument"]["Statement"]
         if any(a.startswith("dynamodb:") for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"]))
     ]
-    assert len(statements) == 1
-    st = statements[0]
-    assert st["Effect"] == "Allow"
-    assert sorted(st["Action"]) == sorted(
+    assert len(statements) == 2
+    main = next(st for st in statements if "dynamodb:GetItem" in st["Action"])
+    assert main["Effect"] == "Allow"
+    assert sorted(main["Action"]) == sorted(
         ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query"]
     )
-    assert st["Resource"] == {"Fn::GetAtt": [table_id, "Arn"]}
+    assert main["Resource"] == {"Fn::GetAtt": [table_id, "Arn"]}
+    # UpdateItem solo per i contatori di rate limit, mai sulle partizioni utente/token
+    upd = next(st for st in statements if st is not main)
+    assert upd["Action"] == "dynamodb:UpdateItem"
+    assert upd["Resource"] == {"Fn::GetAtt": [table_id, "Arn"]}
+    assert upd["Condition"] == {
+        "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["RATE#*"]}
+    }
+
+
+def test_table_has_ttl_for_rate_counters(template):
+    props = next(iter(template.find_resources("AWS::DynamoDB::Table").values()))["Properties"]
+    assert props["TimeToLiveSpecification"] == {"AttributeName": "expires_at", "Enabled": True}
 
 
 def test_secrets_manager_statement_still_present(template):
